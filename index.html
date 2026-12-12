@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      CSP 说明：
+      - style-src / script-src 的 'unsafe-inline' 是 Vite 开发模式注入样式与
+        React Refresh 预置脚本所必需；主进程侧已用 setWindowOpenHandler 拒绝弹窗、
+        will-navigate 拒绝跳转，双重兜底。
+      - connect-src 放开 https/http/ws，因为 AI 接口地址由用户在设置面板自填。
+      - wasm-unsafe-eval 供 Live2D Cubism Core（Sprint 3.2）使用。
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; media-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self' https: http: ws: wss:; object-src 'none'; base-uri 'self'; form-action 'none';"
+    />
+    <title>AI 管家</title>
+    <!--
+      Live2D Cubism 4 Core：必须是普通 script（不能加 type="module"），
+      且必须在 /src/main.tsx 之前求值 —— pixi-live2d-display 的 cubism4 构建
+      会直接读取全局 window.Live2DCubismCore。
+
+      路径用相对形式：开发环境由 Vite 从 public/ 提供；打包后由自定义 app:// 协议
+      从 app.asar 内的 dist/ 提供。若 dist 里没有，协议还会回退到
+      %APPDATA%\AI 管家\live2dcubismcore.min.js（用户可自行放置，无需重新打包）。
+
+      注意：这个文件不随安装包分发（Live2D 专有许可），缺失时画布会显示一条
+      明确的「缺少 Cubism 4 运行时」提示，而不是白屏。
+    -->
+    <script src="./live2dcubismcore.min.js"></script>
+  </head>
+  <body class="bg-transparent">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

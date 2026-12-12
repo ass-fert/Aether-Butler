@@ -1,0 +1,41 @@
+{
+  "appId": "com.aibutler.desktop",
+  "productName": "AI 管家",
+  "copyright": "Copyright © 2026 AI Butler",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "dist-electron/**/*",
+    "package.json",
+    "!**/*.ts",
+    "!**/*.tsx",
+    "!**/*.map",
+    "!public/models/**",
+    "!dist/models/**",
+    "!**/{.eslintrc,.editorconfig,.gitignore,README.md,CHANGELOG.md}"
+  ],
+  "asarUnpack": [
+    "**/node_modules/better-sqlite3/**",
+    "**/node_modules/@runanywhere/*/prebuilds/**",
+    "**/node_modules/@runanywhere/electron/dist/process/**"
+  ],
+  "npmRebuild": false,
+  "win": {
+    "target": [
+      "nsis"
+    ],
+    "artifactName": "${productName}-${version}-${arch}.${ext}",
+    "requestedExecutionLevel": "asInvoker"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "AI 管家",
+    "deleteAppDataOnUninstall": false
+  }
+}

@@ -1,0 +1,52 @@
+# ---- dependencies ----
+node_modules/
+.pnpm-store/
+
+# ---- build output ----
+dist/
+dist-electron/
+dist-test/
+release/
+*.tsbuildinfo
+.vite/
+
+# ---- logs & local env ----
+*.log
+npm-debug.log*
+yarn-error.log*
+.env
+.env.*
+!.env.example
+
+# ---- models & binaries (never in git: size + licensing) ----
+# Live2D character models: demo/imported assets are NOT redistributable
+public/models/
+dist/models/
+*.moc3
+*.model3.json
+*.physics3.json
+*.cdi3.json
+*.exp3.json
+*.motion3.json
+*.can3.json
+*.vtube.json
+# Sherpa-ONNX speech models
+*.onnx
+*.tar.bz2
+*.part
+# Proprietary Live2D runtime (user supplies their own copy)
+live2dcubismcore.min.js
+live2dcubismcore.js
+
+# ---- OS / editor ----
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+
+# ---- test / coverage ----
+coverage/
+playwright-report/
+test-results/

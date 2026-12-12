@@ -1,0 +1,231 @@
+<div align="center">
+
+# 🎐 AI 管家 · Aether Butler
+
+**A desktop companion that lives on your screen, hears you offline, and remembers your day.**
+
+一个常驻桌面的本地优先 AI 管家：会看着你、听得懂你说话、连天气和账单都替你操心。
+
+[![CI](https://github.com/your-github-username/Aether-Butler/actions/workflows/ci.yml/badge.svg)](https://github.com/your-github-username/Aether-Butler/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white)]()
+[![Electron](https://img.shields.io/badge/Electron-45.7-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
+[![React](https://img.shields.io/badge/React-18.3-61DAFB?logo=react&logoColor=black)](https://react.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9%20strict-3178C6?logo=typescript&logoColor=white)]()
+[![Vite](https://img.shields.io/badge/Vite-6.4-646CFF?logo=vite&logoColor=white)](https://vite.dev/)
+[![Zustand](https://img.shields.io/badge/Zustand-5.1-2C2C2C)]()
+[![Node](https://img.shields.io/badge/Node-%E2%89%A522.12-339933?logo=nodedotjs&logoColor=white)]()
+[![STT](https://img.shields.io/badge/STT-Sherpa--ONNX%20offline-1f6feb)]()
+[![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
+
+<!-- Hero shots: drop the two files into docs/screenshots/ (names must match).
+     Drop this block if you ever remove the images. -->
+
+<table align="center">
+  <tr>
+    <th align="center">Main window</th>
+    <th align="center">Voice settings</th>
+  </tr>
+  <tr>
+    <td align="center" valign="middle">
+      <a href="docs/screenshots/main-ui.png">
+        <img src="docs/screenshots/main-ui.png" alt="AI 管家 main window: Live2D model on the left, chat panel on the right" width="640" />
+      </a>
+    </td>
+    <td align="center" valign="middle">
+      <a href="docs/screenshots/voice-settings.png">
+        <img src="docs/screenshots/voice-settings.png" alt="Voice recognition settings: offline / online STT engine switch and model status" width="240" />
+      </a>
+    </td>
+  </tr>
+</table>
+
+</div>
+
+---
+
+> A frameless, always-on Live2D butler for Windows: streaming LLM chat, on-device speech
+> recognition, a body that reacts to weather and daylight, and hands that can flip a real
+> switch over MQTT. No browser tab, no cloud STT, no telemetry.
+
+## ✨ Features · 核心特性
+
+- 🎭 **Live2D presence, not a chat box** — the AI drives motions, expressions, hit-area pokes, gaze following, and lip-sync from the actual TTS waveform. The model is a first-class citizen, not a background image.
+- 🎙️ **Dual-engine voice (offline first)** — Sherpa-ONNX STT runs **on your machine** in an isolated utility process; local VAD handles end-of-utterance, so you can cut the butler off mid-sentence by just starting to talk (barge-in). Chrome's Web Speech is available as a switchable online engine, with a hard mic-ownership lock so the two engines can never fight over the microphone.
+- 🌦️ **Environment awareness** — weather is fetched in the main process, mapped to four particle systems (sakura / stardust / rain / snow) and injected into the system prompt. Manual overrides are never silently overwritten: you get a toast asking first.
+- 🔌 **Hands: MQTT & SMTP** — the AI can publish MQTT commands to real hardware and send HTML email briefings. Credentials live in the main process only, encrypted with Windows DPAPI via `safeStorage`.
+- 📊 **Bookkeeping with charts** — "log 20 yuan for lunch" writes into a local SQLite (WAL) ledger and re-renders a Recharts breakdown; a full local action router turns AI JSON into side effects.
+
+<details>
+<summary>🇨🇳 中文说明</summary>
+
+- 🎭 **真·桌宠，不是聊天框**：AI 能驱动动作、表情、点触互动、视线跟随，口型由 TTS 真实波形驱动，模型是一等公民而不是壁纸。
+- 🎙️ **双引擎语音，默认离线**：Sherpa-ONNX 在本机 utility 进程里推理；本地 VAD 判断断句，开口就能打断播报；Web Speech 作为可切换的在线引擎保留，两个引擎之间靠麦克风所有权锁隔离，互不抢占。
+- 🌦️ **环境感知**：主进程抓天气 → 映射四类粒子 + 注入 Prompt；手动锁定粒子时只弹建议，不静默覆盖。
+- 🔌 **能动手**：AI 可下发 MQTT 指令控制真实设备、发送 HTML 邮件；凭据只存在于主进程并用 DPAPI 加密。
+- 📊 **记账可视化**：一句「记一笔 20 块饭钱」写进本地 SQLite（WAL），图表实时刷新；AI 输出的 JSON 由本地 action router 派发成副作用。
+
+</details>
+
+### Under the hood · 工程亮点
+
+| | |
+|---|---|
+| 🔒 **Security posture** | `contextIsolation: true`, `nodeIntegration: false`, no `<webview>`, navigation & `window.open` denied, every IPC channel validated at **both** preload and main, external links go through a domain allow-list. |
+| 🧩 **Frozen JSON protocol** | The model must answer `{text, motion, expression, action}`; the client sanitizes Markdown, balances brackets, repairs trailing commas, and degrades to plain text instead of crashing. |
+| 💾 **Untrusted persistence** | Zustand `persist` re-validates every field on rehydrate, with a versioned migration — a hand-edited `localStorage` can never white-screen the app. |
+| 🌙 **Idle-aware** | `powerMonitor` puts the renderer, audio, TTS and particles to sleep after 5 minutes of no input. |
+
+## 🚀 Quick Start · 快速开始
+
+**Requirements:** Windows 10/11 · Node.js **≥ 22.12** · npm 10+
+(Visual Studio 2022 Build Tools only if `better-sqlite3` has no prebuilt for your Node ABI.)
+
+```bash
+git clone https://github.com/your-github-username/Aether-Butler.git
+cd Aether-Butler
+npm install
+
+# better-sqlite3 is a native module and must match Electron's ABI
+npm run rebuild
+
+# dev: Vite + Electron with HMR
+npm run dev
+```
+
+```bash
+# type-check both TS projects (renderer + main/preload)
+npm run typecheck
+
+# production renderer/main/preload bundles -> dist/ + dist-electron/
+npm run build
+
+# unpacked app (fast sanity check of the packaging config) -> release/win-unpacked/
+npm run pack
+
+# NSIS installer -> release/
+npm run dist
+```
+
+| Script | What it does |
+|---|---|
+| `npm run dev` | Vite dev server + Electron, HMR for renderer, auto-restart for main |
+| `npm run typecheck` | `tsc --noEmit` for `tsconfig.json` **and** `tsconfig.node.json` |
+| `npm run build` | typecheck + production Vite build |
+| `npm run rebuild` | Rebuild `better-sqlite3` against the current Electron ABI |
+| `npm run pack` / `npm run dist` | electron-builder dir / NSIS installer |
+
+<details>
+<summary>🇨🇳 中文说明</summary>
+
+1. 需要 Windows 10/11、Node ≥ 22.12、npm 10+；`better-sqlite3` 是原生模块，如果本机没有匹配 ABI 的预编译包，需要装 VS 2022 Build Tools。
+2. `npm install` 之后**必须**跑一次 `npm run rebuild`，把 SQLite 原生模块编译到 Electron 的 ABI，否则启动即崩。
+3. 日常开发 `npm run dev`；提 PR 前至少跑 `npm run typecheck && npm run build`。
+4. 要验证打包配置（尤其是 asar 解包的原生库）跑 `npm run pack`，产物在 `release/win-unpacked/`。
+
+</details>
+
+## 🧠 Model & Offline Voice Configuration · 模型与离线语音配置
+
+Two different model families are involved. **They do not share a directory** — putting a
+Live2D model into the voice folder (or vice versa) is the single most common setup mistake.
+
+### 1. Live2D character model → `<userData>/models/…`
+
+| | |
+|---|---|
+| **Windows path** | `C:\Users\<you>\AppData\Roaming\AI 管家\models\<ModelName>\<ModelName>.model3.json` |
+| **Recommended way** | Settings → **视觉与模型** → 模型库 → *Import* a `.zip` (preferred) or `.rar` package containing `*.model3.json` + `*.moc3` + textures |
+| **Notes** | The importer unzips to a staging folder, sanitizes names, rewrites the manifest, then moves it into `userData/models`. Bundled demo assets are **dev-only** and excluded from the installer. |
+
+> The folder name above is Electron's `userData`, derived from `productName` in `package.json`.
+> If you rename the app, the path follows.
+
+### 2. Sherpa-ONNX speech model → `C:\ProgramData\ai-butler\voice\models\sherpa\…`
+
+The offline STT engine is a native library that **cannot read non-ASCII paths** (it uses a
+narrow-character API, so a Chinese `%APPDATA%\AI 管家\…` path fails with
+`Model path does not exist` even though the files are right there). The app therefore picks
+the first **pure-ASCII** root it can create:
+
+1. `<userData>/voice/models/sherpa` ← used in dev when `userData` is already ASCII
+2. `C:\ProgramData\ai-butler\voice\models\sherpa` ← **what a packaged build uses on a Chinese product name**
+3. `C:\Users\Public\ai-butler\voice\models\sherpa`
+
+So on Windows, the path you can rely on is:
+
+```text
+C:\ProgramData\ai-butler\voice\models\sherpa\sherpa-onnx-whisper-small\
+├── small-encoder.int8.onnx
+├── small-decoder.int8.onnx
+└── small-tokens.txt          (add the fp32 .onnx files too if you like; int8 wins)
+```
+
+- ✅ Extract **into** that `sherpa-onnx-whisper-small` folder — the `*.onnx` / `tokens.txt` files must sit directly inside it.
+- ❌ Do not create a nested `sherpa-onnx-whisper-small\sherpa-onnx-whisper-small\…`.
+- 🔘 The app shows the exact path it resolved and has a **Open voice model folder** button (Settings → 语音识别, or the error banner next to the mic).
+- 🚫 Streaming zipformer / transducer models (`encoder` + `decoder` + `joiner`) are **rejected on purpose**: this SDK build ships only the offline recognizer, and loading one aborts the native process.
+
+**Download (Whisper, multilingual — verified end-to-end):**
+
+| Model | Size | Link |
+|---|---|---|
+| Whisper **small** (recommended) | ~639 MB | [sherpa-onnx-whisper-small.tar.bz2](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2) |
+| Whisper **tiny** (quick smoke test, poor Chinese) | ~116 MB | [sherpa-onnx-whisper-tiny.tar.bz2](https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2) |
+
+One-liner (PowerShell) that downloads and leaves the folder exactly where the app expects it:
+
+```powershell
+curl.exe -L -o ws.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-small.tar.bz2
+tar.exe -xjf ws.tar.bz2 -C C:\ProgramData\ai-butler\voice\models\sherpa
+```
+
+Prefer Hugging Face? Grab
+[`csukuangfj/sherpa-onnx-whisper-small`](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small)
+and put the files into the same folder.
+
+**Then:** Settings → **语音识别** → engine = *Offline local (Sherpa-ONNX)* → *Check model files* should
+report `5 model files (whisper)` → press the mic button.
+
+> `C:\ProgramData\ai-butler\voice\sdk\` is the SDK's own state (registry, logs, secure store).
+> Don't put models there — only `…\voice\models\sherpa\` is scanned.
+
+<details>
+<summary>🇨🇳 中文说明（关键路径速查）</summary>
+
+- **Live2D 模型** 放 `%APPDATA%\AI 管家\models\<模型名>\`，最省事的方式是「设置 → 视觉与模型 → 模型库 → 导入 .zip」。安装包里**不包含**演示模型。
+- **离线语音模型** 放 `C:\ProgramData\ai-butler\voice\models\sherpa\sherpa-onnx-whisper-small\`（放 `*.onnx` 和 `tokens.txt`，不要再套一层同名目录）。
+  - 原因：Sherpa 的原生库只认纯 ASCII 路径，而 `%APPDATA%\AI 管家` 带中文，会报 `Model path does not exist`。应用会自动在「userData → ProgramData → Public」里挑第一个可用的 ASCII 目录。
+  - 界面里会显示它实际选中的路径，也可以点「打开语音模型文件夹」直达。
+  - 流式 zipformer（带 `joiner`）**故意不支持**：本 SDK 只带离线识别器，加载会让原生进程崩溃。
+- `voice\sdk\` 是 SDK 的状态目录（注册表 / 日志 / 安全存储），不要往里塞模型。
+
+</details>
+
+## 🗺️ Roadmap
+
+- [ ] **CI hardening** — the basic `typecheck + build` job is in place (`.github/workflows/ci.yml`); next: cache the Electron download, add an `npm run pack` smoke test, and publish the unpacked app as an artifact.
+- [ ] **Offline TTS** — swap `speechSynthesis` for a local Piper/Sherpa voice so the app no longer depends on system voice packs.
+- [ ] **Streaming STT** — wire a streaming recognizer once the upstream backend supports one (today: VAD-segmented batch transcription).
+- [ ] **Model manager UI** — download/verify/delete voice models from inside the app instead of a browser + explorer.
+- [ ] **Configurable voice-model root** — let users point the engine at any ASCII folder (today it's auto-picked).
+- [ ] **ASCII `productName` + `userData` migration** — removes the `ProgramData` fallback entirely.
+- [ ] **i18n** — extract UI strings, ship `zh-CN` and `en`.
+- [ ] **Linux / macOS packaging** — the code is already cross-platform-ish; the installers are not.
+- [ ] **Tests** — Vitest for `actionRouter`, store `merge`, VAD, and the archive sanitizer.
+- [ ] **Action plugin API** — let third parties register `action` handlers without forking.
+
+## 🤝 Contributing
+
+Issues and PRs are welcome — read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+The deep-dive engineering notes (Chinese, sprint-by-sprint) live in
+[docs/DEVELOPMENT.zh-CN.md](docs/DEVELOPMENT.zh-CN.md).
+
+## 📄 License
+
+[MIT](LICENSE) © Aether Butler Contributors.
+
+Third-party notices: Live2D Cubism Core is proprietary and **not** redistributed — drop
+`live2dcubismcore.min.js` into `%APPDATA%\AI 管家\` yourself. Live2D models are the property
+of their authors; the demo model is not covered by this license. Sherpa-ONNX models follow
+their own licenses (Whisper: MIT).

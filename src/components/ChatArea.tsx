@@ -1,0 +1,340 @@
+import { AudioLines, Loader2, Mic, MicOff, Send } from 'lucide-react'
+import { motion } from 'framer-motion'
+import { useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent, ReactElement } from 'react'
+import { useAppStore } from '@/store/useAppStore'
+import type { VoiceState } from '@/store/useAppStore'
+
+/**
+ * 单条消息。
+ * role 增加 'system'（Sprint 5.1）：用于展示「已发送硬件指令」这类系统反馈，
+ * 它既不是用户说的话，也不是 AI 说的话，塞进 assistant 气泡会误导阅读。
+ */
+export interface Message {
+  id: string
+  role: 'user' | 'assistant' | 'system'
+  content: string
+}
+
+export interface ChatAreaProps {
+  messages: Message[]
+  onSendMessage: (text: string) => void
+  /** AI 正在回复：禁用输入与发送，并显示打字指示器（Sprint 4.4） */
+  isGenerating?: boolean
+  /** 连续语音是否开启 */
+  voiceEnabled: boolean
+  /** 语音状态机当前状态 */
+  voiceState: VoiceState
+  /** 识别中的临时文字 */
+  voiceInterim: string
+  /** 权限/设备错误 */
+  voiceError: string | null
+  /** 当前识别引擎的短标签（离线 / 在线），用于状态条 */
+  voiceEngineLabel?: string
+  onToggleVoice: () => void
+  /** 打开离线语音模型目录（缺模型时给用户的出路） */
+  onOpenModelDir?: () => void
+  /** 手动打断（Esc / 按钮） */
+  onBargeIn: () => void
+}
+
+const DISABLED_BUTTON_COLOR = 'rgba(126, 144, 166, 0.45)'
+
+/** 各语音状态的 UI 文案 */
+const VOICE_STATE_LABEL: Record<VoiceState, string> = {
+  idle: '语音已关闭',
+  listening: '正在聆听…',
+  thinking: '正在思考…',
+  speaking: '正在播报…（说话或 Esc 打断）',
+}
+
+/**
+ * 对话区（Sprint 2.3 骨架 / 4.4 流式状态 / 5.1 系统消息）。
+ *
+ * 这仍然是一个「完全受控的哑组件」：不发请求、不存对话历史、不自己造消息。
+ * 消息从 props 进来，发送意图从 onSendMessage 出去，生成状态由 isGenerating 决定。
+ */
+export default function ChatArea({
+  messages,
+  onSendMessage,
+  isGenerating = false,
+  voiceEnabled,
+  voiceState,
+  voiceInterim,
+  voiceError,
+  voiceEngineLabel,
+  onToggleVoice,
+  onOpenModelDir,
+  onBargeIn,
+}: ChatAreaProps): ReactElement {
+  // 主题色只订阅 layout 分块，避免 ai / model 变化导致对话区重渲染
+  const themeColor = useAppStore((state) => state.layout.themeColor)
+
+  const [text, setText] = useState<string>('')
+  const bottomRef = useRef<HTMLDivElement | null>(null)
+
+  /**
+   * 消息变化后滚到底部。
+   * 流式输出时 messages 每帧都在变，如果每帧都 smooth 滚动，
+   * 浏览器的平滑动画会被不断打断、反而看起来一顿一顿的，所以生成期间用 'auto'。
+   */
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({
+      behavior: isGenerating ? 'auto' : 'smooth',
+      block: 'end',
+    })
+  }, [messages, isGenerating])
+
+  const trimmedText = text.trim()
+  const canSend = !isGenerating && trimmedText.length > 0
+
+  const submit = (): void => {
+    if (!canSend) {
+      return
+    }
+    onSendMessage(trimmedText)
+    setText('')
+  }
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    if (event.key !== 'Enter' || event.shiftKey) {
+      return
+    }
+    // 中文输入法组合状态下按 Enter 是在「选词」，绝不能当作发送
+    if (event.nativeEvent.isComposing) {
+      return
+    }
+    event.preventDefault()
+    submit()
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* 消息列表 */}
+      <div
+        role="log"
+        aria-live="polite"
+        aria-label="对话消息"
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-5"
+      >
+        {messages.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
+            <p className="text-sm text-ink-soft">还没有对话</p>
+            <p className="text-xs text-ink-faint">在下方输入内容开始第一句吧</p>
+          </div>
+        ) : null}
+
+        {messages.map((message) => {
+          // 系统提示：居中小胶囊，不是对话气泡
+          if (message.role === 'system') {
+            return (
+              <motion.div
+                key={message.id}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.2, ease: 'easeOut' }}
+                className="flex justify-center"
+              >
+                <span className="max-w-[86%] rounded-full border border-white/60 bg-white/70 px-3 py-1 text-center text-[11px] leading-relaxed text-ink-soft shadow-card">
+                  {message.content}
+                </span>
+              </motion.div>
+            )
+          }
+
+          const isUser = message.role === 'user'
+          // 空的 assistant 气泡不渲染：那只是流式占位的壳，画出来会是一条奇怪的空气泡
+          if (!isUser && message.content.length === 0) {
+            return null
+          }
+
+          return (
+            <motion.div
+              key={message.id}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, ease: 'easeOut' }}
+              className={`flex items-start gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}
+            >
+              {isUser ? null : (
+                <div
+                  className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                  style={{ backgroundColor: `${themeColor}26` }}
+                >
+                  <span className="text-[11px] font-semibold" style={{ color: themeColor }}>
+                    AI
+                  </span>
+                </div>
+              )}
+
+              <div
+                className={`max-w-[78%] whitespace-pre-wrap break-words rounded-2xl px-4 py-2.5 text-sm leading-relaxed shadow-card ${
+                  isUser
+                    ? 'rounded-tr-md text-white'
+                    : 'rounded-tl-md border border-white/60 bg-white/85 text-ink'
+                }`}
+                style={isUser ? { backgroundColor: themeColor } : undefined}
+              >
+                {message.content}
+              </div>
+            </motion.div>
+          )
+        })}
+
+        {/* 打字指示器：只在生成中显示，和上面的空气泡互斥 */}
+        {isGenerating ? (
+          <div className="flex items-start gap-2.5">
+            <div
+              className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+              style={{ backgroundColor: `${themeColor}26` }}
+            >
+              <span className="text-[11px] font-semibold" style={{ color: themeColor }}>
+                AI
+              </span>
+            </div>
+            <div className="flex items-center gap-1 rounded-2xl rounded-tl-md border border-white/60 bg-white/85 px-4 py-3 shadow-card">
+              {[0, 1, 2].map((index) => (
+                <span
+                  key={index}
+                  className="h-1.5 w-1.5 animate-bounce rounded-full bg-ink-faint"
+                  style={{ animationDelay: `${index * 120}ms` }}
+                />
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {/* 滚动锚点：始终位于列表最底部 */}
+        <div ref={bottomRef} aria-hidden className="h-px w-full" />
+      </div>
+
+      {/* 输入区 */}
+      <footer className="shrink-0 border-t border-white/50 bg-white/40 px-5 py-4">
+        {voiceEnabled ? (
+          <div className="mb-2 flex min-h-5 items-center gap-2 text-[11px] text-ink-soft">
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                voiceState === 'listening'
+                  ? 'animate-pulse bg-emerald-500'
+                  : voiceState === 'speaking'
+                    ? 'animate-pulse bg-halo-500'
+                    : voiceState === 'thinking'
+                      ? 'animate-pulse bg-amber-400'
+                      : 'bg-ink-faint'
+              }`}
+            />
+            <span className="shrink-0 font-medium">{VOICE_STATE_LABEL[voiceState]}</span>
+
+            {voiceEngineLabel !== undefined ? (
+              <span className="shrink-0 rounded border border-white/70 bg-white/60 px-1 py-px text-[9px] text-ink-faint">
+                {voiceEngineLabel}
+              </span>
+            ) : null}
+
+            {voiceState === 'speaking' ? (
+              <>
+                <span aria-hidden className="flex h-3 items-end gap-0.5 text-halo-500">
+                  {[0, 1, 2, 3].map((index) => (
+                    <span
+                      key={index}
+                      className="w-0.5 animate-pulse rounded-full bg-current"
+                      style={{ height: `${5 + index * 2}px`, animationDelay: `${index * 120}ms` }}
+                    />
+                  ))}
+                </span>
+                <button
+                  type="button"
+                  onClick={onBargeIn}
+                  className="rounded-md border border-white/70 bg-white/80 px-2 py-0.5 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white"
+                >
+                  打断
+                </button>
+              </>
+            ) : null}
+
+            {voiceInterim.length > 0 ? (
+              <span className="min-w-0 truncate text-ink-faint">“{voiceInterim}”</span>
+            ) : null}
+          </div>
+        ) : null}
+
+        {voiceError !== null ? (
+          <div className="mb-2 rounded-lg bg-rose-50/90 px-3 py-2 text-[11px] leading-relaxed text-rose-600">
+            {/* 模型缺失的提示是多行的（路径 + 下载地址），用 pre-line 保留换行 */}
+            <p className="whitespace-pre-line">⚠️ {voiceError}</p>
+            {onOpenModelDir !== undefined ? (
+              <button
+                type="button"
+                onClick={onOpenModelDir}
+                className="mt-1.5 rounded-md border border-rose-200 bg-white/80 px-2 py-0.5 text-[10px] font-medium text-rose-600 transition-colors hover:bg-white"
+              >
+                打开语音模型文件夹
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div className="flex items-end gap-2.5">
+          <textarea
+            value={text}
+            rows={1}
+            disabled={isGenerating}
+            onChange={(event) => {
+              setText(event.target.value)
+            }}
+            onKeyDown={handleKeyDown}
+            placeholder={
+              isGenerating
+                ? 'AI 正在回复中…'
+                : voiceEnabled && voiceState === 'listening'
+                  ? '正在聆听…也可以直接打字（Enter 发送 / Shift+Enter 换行）'
+                  : '说点什么…（Enter 发送 / Shift+Enter 换行）'
+            }
+            aria-label="对话输入框"
+            className="max-h-28 min-h-11 min-w-0 flex-1 resize-none rounded-2xl border border-white/70 bg-white/70 px-4 py-3 text-sm leading-relaxed text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/80 disabled:cursor-not-allowed disabled:opacity-60"
+          />
+
+          <button
+            type="button"
+            aria-label={voiceEnabled ? '关闭连续语音' : '开启连续语音'}
+            aria-pressed={voiceEnabled}
+            title={voiceEnabled ? '关闭连续语音' : '开启连续语音（需要麦克风权限）'}
+            onClick={onToggleVoice}
+            className={`app-no-drag flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border transition-colors ${
+              voiceEnabled
+                ? 'border-transparent text-white shadow-md'
+                : 'border-white/70 bg-white/70 text-ink-soft hover:bg-white/95'
+            }`}
+            style={voiceEnabled ? { backgroundColor: themeColor } : undefined}
+          >
+            {voiceEnabled ? (
+              voiceState === 'thinking' ? (
+                <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+              ) : voiceState === 'speaking' ? (
+                <AudioLines className="h-4 w-4" strokeWidth={2} />
+              ) : (
+                <Mic
+                  className={`h-4 w-4 ${voiceState === 'listening' ? 'animate-pulse' : ''}`}
+                  strokeWidth={2}
+                />
+              )
+            ) : (
+              <MicOff className="h-4 w-4" strokeWidth={2} />
+            )}
+          </button>
+
+          <button
+            type="button"
+            aria-label="发送"
+            disabled={!canSend}
+            onClick={submit}
+            className="app-no-drag flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-white shadow-md transition-colors disabled:cursor-not-allowed"
+            style={{ backgroundColor: canSend ? themeColor : DISABLED_BUTTON_COLOR }}
+          >
+            <Send className="h-4 w-4" strokeWidth={2} />
+          </button>
+        </div>
+      </footer>
+    </div>
+  )
+}

@@ -1,0 +1,299 @@
+import { useAppStore } from '@/store/useAppStore'
+import type { AIAction, AIResponse } from './aiService'
+import type { MailResult, MailSendPayload, MqttResult } from '../../shared/ipc'
+
+/**
+ * 意图分发器（Sprint 5.1）。
+ *
+ * 职责边界很窄：把 `parseAIResponse` 产出的结构化结果，翻译成
+ * 「Live2D 动作 / 表情」「MQTT 指令」「邮件」「记账」这几类副作用。
+ * 它不做网络请求拼接、不做 JSON 解析、不持有 UI 状态 —— 只消费契约。
+ *
+ * 所有副作用都不允许抛错到调用方：AI 说了句话但硬件离线，不该让整个对话崩掉。
+ * 失败一律降级成一条可读的提示，通过 addMessage 落进聊天列表。
+ */
+
+/** 动作映射缺失时的兜底组名。必须大写，理由见 Live2DCanvas 里的同名常量注释 */
+const MOTION_FALLBACK = 'Idle'
+
+function toMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+/** 简单邮箱校验：允许逗号/分号分隔多个地址；不追求完整 RFC，只挡住「我的邮箱」这类占位文本 */
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+function parseRecipient(value: unknown): string | null {
+  if (!isNonEmptyString(value)) {
+    return null
+  }
+  const trimmed = value.trim()
+  const parts = trimmed
+    .split(/[,;，；]/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+
+  if (parts.length === 0 || !parts.every((part) => EMAIL_PATTERN.test(part))) {
+    return null
+  }
+  return trimmed
+}
+
+/**
+ * 查映射表：先精确匹配，再大小写不敏感匹配。
+ * AI 可能把 `Happy` 写成 `happy`，用户手填的映射表却是 `Happy`，
+ * 这种差异不该导致动作丢失。
+ */
+function lookupMapped(map: Record<string, string>, key: string): string | null {
+  const direct = map[key]
+  if (isNonEmptyString(direct)) {
+    return direct
+  }
+
+  const lowered = key.toLowerCase()
+  for (const [mapKey, value] of Object.entries(map)) {
+    if (mapKey.toLowerCase() === lowered && isNonEmptyString(value)) {
+      return value
+    }
+  }
+  return null
+}
+
+/** 播放动作；映射不到就用 Idle 兜底，保证模型至少动一下而不是僵住 */
+async function applyMotion(motion: string | undefined): Promise<void> {
+  if (!isNonEmptyString(motion)) {
+    return
+  }
+
+  const { model } = useAppStore.getState()
+  const resolved = lookupMapped(model.motionMap, motion) ?? MOTION_FALLBACK
+
+  const control = window.playLive2D
+  if (control === undefined) {
+    console.warn('[actionRouter] Live2D 尚未就绪，跳过动作:', motion)
+    return
+  }
+
+  try {
+    const started = await control.motion(resolved)
+    if (started) {
+      return
+    }
+
+    // 映射到了，但模型里没有这个组（例如默认表里的 happy_01 只是个占位名）。
+    // 再退一步播 Idle，让模型至少动一下，而不是让用户觉得"AI 动作坏了"。
+    if (resolved !== MOTION_FALLBACK) {
+      const fellBack = await control.motion(MOTION_FALLBACK)
+      if (fellBack) {
+        console.warn(`[actionRouter] 动作组 ${resolved} 不存在，已用 ${MOTION_FALLBACK} 代替`)
+        return
+      }
+    }
+    console.warn(`[actionRouter] 动作播放失败：${motion} → ${resolved}（该组可能没注册）`)
+  } catch (error: unknown) {
+    console.error('[actionRouter] 播放动作异常:', toMessage(error))
+  }
+}
+
+/** 播放表情；映射不到就安静跳过（随机换表情比不换更像 bug） */
+async function applyExpression(expression: string | undefined): Promise<void> {
+  if (!isNonEmptyString(expression)) {
+    return
+  }
+
+  const { model } = useAppStore.getState()
+  const resolved = lookupMapped(model.expressionMap, expression)
+  if (resolved === null) {
+    console.warn('[actionRouter] 表情映射缺失，跳过:', expression)
+    return
+  }
+
+  const control = window.playLive2D
+  if (control === undefined) {
+    console.warn('[actionRouter] Live2D 尚未就绪，跳过表情:', expression)
+    return
+  }
+
+  try {
+    const ok = await control.expression(resolved)
+    if (!ok) {
+      console.warn(`[actionRouter] 表情设置失败：${expression} → ${resolved}`)
+    }
+  } catch (error: unknown) {
+    console.error('[actionRouter] 设置表情异常:', toMessage(error))
+  }
+}
+
+async function handleMqtt(
+  action: AIAction,
+  addMessage: (message: string) => void,
+): Promise<void> {
+  const payload = action.payload ?? {}
+  const topic = payload['topic']
+  const body = payload['msg'] ?? payload['message'] ?? payload['payload']
+
+  if (!isNonEmptyString(topic) || !isNonEmptyString(body)) {
+    addMessage('⚠️ 硬件指令格式不对：缺少 topic 或 msg')
+    return
+  }
+
+  try {
+    const result: MqttResult = await window.electronAPI.mqttPublish(topic, body)
+    if (result.success) {
+      addMessage(`📡 已发送硬件指令：${topic} → ${body}`)
+    } else {
+      addMessage(`⚠️ 硬件指令发送失败：${result.msg}`)
+    }
+  } catch (error: unknown) {
+    addMessage(`⚠️ 硬件指令发送异常：${toMessage(error)}`)
+  }
+}
+
+async function handleEmail(
+  action: AIAction,
+  fallbackBody: string,
+  addMessage: (message: string) => void,
+): Promise<void> {
+  const payload = action.payload ?? {}
+  const subject = payload['subject']
+  const rawHtml = payload['html'] ?? payload['body']
+  const html = isNonEmptyString(rawHtml) ? rawHtml : fallbackBody
+  const rawTo = payload['to']
+  const to = parseRecipient(rawTo)
+
+  if (!isNonEmptyString(subject)) {
+    addMessage('⚠️ 邮件指令格式不对：缺少 subject')
+    return
+  }
+
+  // 凭据（host/port/user/pass）完全由主进程持有，这里只传内容与可选的收件人。
+  // 关键兜底：
+  // - AI 说「发到我的邮箱」时常常省略 to，或写成「我的邮箱」这种占位文本；
+  //   这类值一律不传，让主进程使用 smtp-config.json 里的默认收件人；
+  // - 绝不能传 to: '' / undefined，否则 nodemailer 会抛 "No recipients defined"。
+  const mailPayload: MailSendPayload = {
+    subject,
+    html,
+  }
+  if (to !== null) {
+    mailPayload.to = to
+  } else if (isNonEmptyString(rawTo)) {
+    console.warn('[actionRouter] 忽略无效收件人，改用默认邮箱:', rawTo)
+  }
+
+  try {
+    const result: MailResult = await window.electronAPI.sendMail(mailPayload)
+    if (result.success) {
+      addMessage(`✉️ ${result.msg}`)
+    } else {
+      addMessage(`⚠️ 邮件发送失败：${result.msg}`)
+    }
+  } catch (error: unknown) {
+    addMessage(`⚠️ 邮件发送异常：${toMessage(error)}`)
+  }
+}
+
+/**
+ * 记账：把 AI 解析出的金额/分类/描述写进本地 SQLite（Sprint 6.3 接通）。
+ *
+ * 金额可能与描述并存于 payload，这里做一次宽松取值：
+ * AI 常把说明放在 desc / description / note 里的任意一个。
+ */
+async function handleExpense(
+  action: AIAction,
+  addMessage: (message: string) => void,
+): Promise<void> {
+  const payload = action.payload ?? {}
+  const amount = payload['amount']
+  const rawDesc = payload['desc'] ?? payload['description'] ?? payload['note']
+  const category = payload['category']
+
+  const numericAmount =
+    typeof amount === 'number'
+      ? amount
+      : typeof amount === 'string' && amount.trim().length > 0
+        ? Number(amount)
+        : Number.NaN
+
+  if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+    addMessage('⚠️ 记账失败：AI 没有给出有效金额')
+    return
+  }
+
+  try {
+    const result = await window.electronAPI.dbOperation('add_expense', {
+      amount: numericAmount,
+      desc: typeof rawDesc === 'string' ? rawDesc : '',
+      category: typeof category === 'string' ? category : '其他',
+    })
+
+    if (!result.ok) {
+      addMessage(`⚠️ 记账失败：${result.error ?? '未知错误'}`)
+      return
+    }
+
+    // data 是主进程返回的落库记录；用类型守卫取值，不做 any 断言
+    const record: unknown = result.data
+    const savedAmount =
+      typeof record === 'object' && record !== null && 'amount' in record
+        ? (record as { amount?: unknown }).amount
+        : numericAmount
+    const savedDesc =
+      typeof record === 'object' && record !== null && 'desc' in record
+        ? (record as { desc?: unknown }).desc
+        : rawDesc
+
+    const amountText = typeof savedAmount === 'number' ? savedAmount : numericAmount
+    const descText = typeof savedDesc === 'string' && savedDesc.trim().length > 0 ? savedDesc : '一笔支出'
+    addMessage(`📝 已记账：${descText} ${amountText}元`)
+  } catch (error: unknown) {
+    addMessage(`⚠️ 记账失败：${toMessage(error)}`)
+  }
+}
+
+/**
+ * 把 AI 回复派发到各个子系统。
+ *
+ * @param response parseAIResponse 的结果
+ * @param addMessage 往聊天列表追加一条提示（由 App 注入，保证用的是最新 setState）
+ */
+export async function dispatchAction(
+  response: AIResponse,
+  addMessage: (msg: string) => void,
+): Promise<void> {
+  // 1. 视觉：动作与表情互不阻塞，任何一个失败都不影响另一个
+  await applyMotion(response.motion)
+  await applyExpression(response.expression)
+
+  // 2. 业务意图
+  const actionType = response.action?.type ?? 'none'
+  const action = response.action ?? { type: 'none' }
+
+  switch (actionType) {
+    case 'control_mqtt':
+      await handleMqtt(action, addMessage)
+      break
+    case 'send_email':
+      await handleEmail(action, response.text, addMessage)
+      break
+    case 'add_expense':
+      await handleExpense(action, addMessage)
+      break
+    case 'show_expenses':
+      // 打开 + 递增刷新令牌：即使面板已经打开，也会重新拉取最新账目
+      useAppStore.getState().openExpensePanel()
+      break
+    case 'none':
+      break
+    default: {
+      // 穷举保护：将来给 AIActionType 加新枚举而忘了在这里处理，编译期就会报错
+      const exhaustive: never = actionType
+      console.warn('[actionRouter] 未处理的 action 类型:', exhaustive)
+      break
+    }
+  }
+}

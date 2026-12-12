@@ -1,0 +1,672 @@
+import { create } from 'zustand'
+import { createJSONStorage, persist } from 'zustand/middleware'
+import type { PersistOptions } from 'zustand/middleware'
+import { DEFAULT_VOICE_LANGUAGE, DEFAULT_VOICE_MODEL_ID } from '../core/voiceModel'
+import { isSttEngineKind, type SttEngineKind } from '../core/voice.types'
+import { WEATHER_CONDITIONS, type WeatherCondition } from '../../shared/ipc'
+
+/**
+ * 全局状态中枢（Sprint 2.1）
+ *
+ * 设计要点：
+ * 1. 只有「配置」进持久化，方法不进 —— 靠 partialize 切出来，避免 localStorage 里
+ *    留下一堆函数序列化后的 null。
+ * 2. 从磁盘读回来的数据一律视为不可信（用户可能手改 localStorage、也可能是旧版本
+ *    遗留结构），因此 merge 里逐字段做类型校验，坏字段回落到默认值而不是让界面白屏。
+ * 3. 更新方法只做浅合并：调用方传什么改什么，不覆盖整块配置。
+ */
+
+/** AI 服务配置：兼容任意 OpenAI 标准接口（DeepSeek / Kimi / 本地 Ollama 等） */
+export interface AiConfig {
+  baseUrl: string
+  apiKey: string
+  model: string
+  prompt: string
+  temperature: number
+}
+
+/**
+ * Live2D 配置。
+ * 注意：字段名 `model` 在顶层指的是 Live2D 配置块，而 `ai.model` 指的是模型名，
+ * 两者同名但层级不同，这是需求指定的结构，不要擅自改名。
+ */
+/** 一次互动配置：触发动作 + 随机台词池 */
+export interface InteractionConfig {
+  motion: string
+  dialogues: string[]
+}
+
+export interface Live2DConfig {
+  /** 模型入口清单的相对路径，例如 '/models/Blue cat/Blue cat.model3.json' */
+  path: string
+  /** AI 输出的动作名 → 模型实际 motion 名 的映射 */
+  motionMap: Record<string, string>
+  /** AI 输出的表情名 → 模型实际 exp3 表情名 的映射（Sprint 5.1） */
+  expressionMap: Record<string, string>
+  /** 点触/滑动手势总开关；关闭后 Live2DCanvas 直接忽略指针事件 */
+  enableInteraction: boolean
+  /** 部位/手势 ID → 动作 + 台词 */
+  interactionMap: Record<string, InteractionConfig>
+}
+
+/** 背景媒体的来源类型 */
+export type BackgroundType = 'image' | 'video' | 'none'
+
+/** 粒子种类 */
+export type ParticleType = 'none' | 'sakura' | 'star' | 'rain' | 'snow'
+
+/** 粒子所在图层：background = Live2D 之后，foreground = Live2D 之前 */
+export type ParticleLayer = 'background' | 'foreground'
+
+/** 粒子配置（Sprint 12） */
+export interface ParticleConfig {
+  type: ParticleType
+  /** 粒子上限，默认 40；UI 与渲染层都会夹到 0~200 */
+  count: number
+  /** 速度倍率，默认 1.0 */
+  speed: number
+  layer: ParticleLayer
+  /**
+   * 用户是否手动锁定过粒子类型。
+   * true 时天气变化只弹建议，不直接覆盖；用户手动改 type 会置 true。
+   */
+  isManualOverride: boolean
+}
+
+/** 天气变化时暂存的粒子切换建议（不持久化） */
+export interface WeatherSuggestion {
+  type: ParticleType
+  message: string
+}
+
+/**
+ * 环境感知配置（Sprint 10）。
+ * currentWeather / temp / description 是「最近一次抓取结果」，
+ * 与 city / autoWeather 一起持久化，重启后先显示上次的天气，再等新一轮刷新。
+ */
+export interface EnvironmentConfig {
+  city: string
+  autoWeather: boolean
+  currentWeather: WeatherCondition
+  /** 摄氏度，整数 */
+  temp: number
+  /** 中文短描述（晴 / 多云 / 小雨 …） */
+  description: string
+  /** true = 主进程抓取失败，当前展示的是兜底晴天 */
+  isFallback: boolean
+  /** 最近一次成功/兜底更新时间；0 表示从未抓取过 */
+  updatedAt: number
+}
+
+/** 界面布局配置 */
+export interface LayoutConfig {
+  /** 左侧 Live2D 区域占比，0 < ratio < 1 */
+  ratio: number
+  /** 主题色，用于高亮、按钮、光晕 */
+  themeColor: string
+  /**
+   * 背景资源地址。
+   * - 网络图片/视频：直接是 https://…
+   * - 本地文件：是主进程返回的 app://local/media/<编码路径>
+   * 两种都是短字符串，不会撑爆 localStorage（base64 才会）。
+   */
+  backgroundImage: string
+  backgroundType: BackgroundType
+  particle: ParticleConfig
+}
+
+/**
+ * 实时语音状态机（Sprint 11）。
+ * idle：未开启连续对话；listening：麦克风开启、等待用户；
+ * thinking：已结束收音、等待 AI 首字；speaking：TTS 正在播报，可被打断。
+ */
+export type VoiceState = 'idle' | 'listening' | 'thinking' | 'speaking'
+
+/** 语音会话状态：不持久化，刷新页面后回到 idle */
+export interface VoiceConfig {
+  enabled: boolean
+  state: VoiceState
+  /** 识别中的临时文字，仅用于 UI 展示 */
+  interim: string
+  /** 麦克风权限等致命错误 */
+  error: string | null
+}
+
+/**
+ * 离线语音模型配置（Sprint 13）。
+ *
+ * 单独一块并且落盘：模型是用户自己下载的，选哪个、说什么语言不该每次重启都重选。
+ * 目录本身由主进程决定（<userData>/models/sherpa），这里只存「子目录名」，
+ * 这样换机器/换用户目录时不需要改配置。
+ */
+export interface VoiceModelConfig {
+  /** 识别引擎：offline = 本地 Sherpa-ONNX；online = Web Speech（需联网） */
+  sttEngine: SttEngineKind
+  /** <voiceModelsDir> 下的目录名，同时是 SDK 里的模型 id（仅离线引擎使用） */
+  modelId: string
+  /** 识别语言（BCP-47）；空串表示让模型自己判断 */
+  language: string
+  /** 静音多久算一句话结束（ms） */
+  silenceMs: number
+  /** 用户开口是否立即打断 TTS 播报 */
+  bargeIn: boolean
+}
+
+export interface AppState {
+  ai: AiConfig
+  model: Live2DConfig
+  layout: LayoutConfig
+  environment: EnvironmentConfig
+  voice: VoiceConfig
+  voiceModel: VoiceModelConfig
+  /** 天气建议 Toast；瞬态，不落盘 */
+  weatherSuggestion: WeatherSuggestion | null
+  /** 财务图表面板开关；瞬态 */
+  expensePanelOpen: boolean
+  /** 财务图表刷新令牌：AI 触发时自增，面板已打开也会重新拉数 */
+  expensePanelRefreshKey: number
+  updateAi: (payload: Partial<AppState['ai']>) => void
+  updateModel: (payload: Partial<AppState['model']>) => void
+  updateLayout: (payload: Partial<AppState['layout']>) => void
+  updateEnvironment: (payload: Partial<AppState['environment']>) => void
+  updateVoice: (payload: Partial<AppState['voice']>) => void
+  updateVoiceModel: (payload: Partial<AppState['voiceModel']>) => void
+  setWeatherSuggestion: (suggestion: WeatherSuggestion | null) => void
+  setExpensePanelOpen: (open: boolean) => void
+  /** 打开面板并强制刷新（AI show_expenses 用） */
+  openExpensePanel: () => void
+}
+
+/** 需要落盘的部分：泛型显式声明，避免 persist 的 U 推断跑偏 */
+export type PersistedAppState = Pick<
+  AppState,
+  'ai' | 'model' | 'layout' | 'environment' | 'voiceModel'
+>
+
+export const PERSIST_KEY = 'ai-butler-storage'
+
+/** 存储结构版本号：v2 起 layout.particle 取代旧的 layout.particleEffect */
+const PERSIST_VERSION = 2
+
+/**
+ * 默认人设。
+ * 注意：这里只写「性格与说话方式」，不含 JSON 输出协议 —— 协议由 Sprint 4.1 的
+ * aiService 在拼 system message 时追加，这样用户可以在设置面板随意改人设而不破坏协议。
+ */
+const DEFAULT_PROMPT =
+  '你是主人的 AI 管家，说话简洁、温和、可靠，称呼对方为"主人"。回答控制在三句话以内，除非主人要求详细展开。'
+
+const DEFAULT_AI: AiConfig = {
+  baseUrl: 'https://api.deepseek.com',
+  // 不硬编码任何 Key：必须由用户在设置面板填入
+  apiKey: '',
+  model: 'deepseek-chat',
+  prompt: DEFAULT_PROMPT,
+  temperature: 0.7,
+}
+
+const DEFAULT_MOTION_MAP: Record<string, string> = {
+  Happy: 'happy_01',
+  Sad: 'sad_01',
+}
+
+/**
+ * 表情映射（Sprint 5.1）。
+ * 右边这套名字必须与模型目录里的 *.exp3.json 文件名（去掉扩展名）一致，
+ * 因为 Sprint 5.1 注入时就是用文件名当表情名注册的。
+ */
+const DEFAULT_EXPRESSION_MAP: Record<string, string> = {
+  smile: '脸红',
+  happy: '星星眼',
+  sad: '哭哭',
+  angry: '生气',
+  surprised: '星星眼',
+  shy: '脸红',
+}
+
+/** 默认互动项：Head/Body + 两个固定滑动手势；动作与台词留空，由用户配置 */
+const DEFAULT_INTERACTION_MAP: Record<string, InteractionConfig> = {
+  Head: { motion: '', dialogues: [] },
+  Body: { motion: '', dialogues: [] },
+  SwipeLeft: { motion: '', dialogues: [] },
+  SwipeRight: { motion: '', dialogues: [] },
+}
+
+const DEFAULT_MODEL: Live2DConfig = {
+  path: '',
+  motionMap: { ...DEFAULT_MOTION_MAP },
+  expressionMap: { ...DEFAULT_EXPRESSION_MAP },
+  enableInteraction: true,
+  interactionMap: { ...DEFAULT_INTERACTION_MAP },
+}
+
+const DEFAULT_PARTICLE: ParticleConfig = {
+  type: 'none',
+  count: 40,
+  speed: 1,
+  layer: 'background',
+  isManualOverride: false,
+}
+
+const DEFAULT_LAYOUT: LayoutConfig = {
+  ratio: 0.5,
+  themeColor: '#4f46e5',
+  backgroundImage: '',
+  backgroundType: 'image',
+  particle: { ...DEFAULT_PARTICLE },
+}
+
+const DEFAULT_ENVIRONMENT: EnvironmentConfig = {
+  city: 'Beijing',
+  autoWeather: true,
+  currentWeather: 'Clear',
+  temp: 25,
+  description: '晴',
+  isFallback: false,
+  updatedAt: 0,
+}
+
+/** 语音状态不落盘：它描述的是「此刻的麦克风/TTS」，重启后必须回到 idle */
+const DEFAULT_VOICE: VoiceConfig = {
+  enabled: false,
+  state: 'idle',
+  interim: '',
+  error: null,
+}
+
+/**
+ * 默认离线语音模型：Whisper small（多语言）。
+ * 值与 src/core/voiceModel.ts 的常量同源 —— 那边是运行时注册模型时用的默认值，
+ * 这里只负责 UI 展示与持久化，避免两处各写一个字面量。
+ */
+const DEFAULT_VOICE_MODEL: VoiceModelConfig = {
+  // 默认离线：这套引擎不依赖网络，也是当前唯一能在本机构建里稳定出声的
+  sttEngine: 'offline',
+  modelId: DEFAULT_VOICE_MODEL_ID,
+  language: DEFAULT_VOICE_LANGUAGE,
+  silenceMs: 700,
+  bargeIn: true,
+}
+
+const INITIAL_STATE: PersistedAppState = {
+  ai: { ...DEFAULT_AI },
+  model: { ...DEFAULT_MODEL },
+  layout: { ...DEFAULT_LAYOUT },
+  environment: { ...DEFAULT_ENVIRONMENT },
+  voiceModel: { ...DEFAULT_VOICE_MODEL },
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function pickString(value: unknown, fallback: string): string {
+  return typeof value === 'string' ? value : fallback
+}
+
+function pickFiniteNumber(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+/** 比例必须落在 (0, 1) 开区间，否则左右分栏会塌成 0 或整屏 */
+function pickRatio(value: unknown, fallback: number): number {
+  const ratio = pickFiniteNumber(value, fallback)
+  return ratio > 0 && ratio < 1 ? ratio : fallback
+}
+
+function mergeAi(persisted: unknown): AiConfig {
+  if (!isRecord(persisted)) {
+    return { ...DEFAULT_AI }
+  }
+  return {
+    baseUrl: pickString(persisted['baseUrl'], DEFAULT_AI.baseUrl),
+    apiKey: pickString(persisted['apiKey'], DEFAULT_AI.apiKey),
+    model: pickString(persisted['model'], DEFAULT_AI.model),
+    prompt: pickString(persisted['prompt'], DEFAULT_AI.prompt),
+    temperature: pickFiniteNumber(persisted['temperature'], DEFAULT_AI.temperature),
+  }
+}
+
+function mergeMotionMap(persisted: unknown): Record<string, string> {
+  if (!isRecord(persisted)) {
+    return { ...DEFAULT_MOTION_MAP }
+  }
+
+  const motionMap: Record<string, string> = {}
+  for (const [key, value] of Object.entries(persisted)) {
+    if (typeof value === 'string') {
+      motionMap[key] = value
+    }
+  }
+
+  // 空对象说明存储被清空或格式异常，回落到默认映射而不是留一个没有任何动作的表
+  return Object.keys(motionMap).length > 0 ? motionMap : { ...DEFAULT_MOTION_MAP }
+}
+
+/** 与 mergeMotionMap 同样的策略：逐项校验，空表回落默认 */
+function mergeExpressionMap(persisted: unknown): Record<string, string> {
+  if (!isRecord(persisted)) {
+    return { ...DEFAULT_EXPRESSION_MAP }
+  }
+
+  const expressionMap: Record<string, string> = {}
+  for (const [key, value] of Object.entries(persisted)) {
+    if (typeof value === 'string') {
+      expressionMap[key] = value
+    }
+  }
+
+  return Object.keys(expressionMap).length > 0 ? expressionMap : { ...DEFAULT_EXPRESSION_MAP }
+}
+
+function cloneDefaultInteractionMap(): Record<string, InteractionConfig> {
+  const result: Record<string, InteractionConfig> = {}
+  for (const [key, value] of Object.entries(DEFAULT_INTERACTION_MAP)) {
+    result[key] = { motion: value.motion, dialogues: [...value.dialogues] }
+  }
+  return result
+}
+
+/** 互动映射：保留模型真实部位对应的自定义键，缺失的默认键补空配置 */
+function mergeInteractionMap(persisted: unknown): Record<string, InteractionConfig> {
+  const result = cloneDefaultInteractionMap()
+  if (!isRecord(persisted)) {
+    return result
+  }
+
+  for (const [key, value] of Object.entries(persisted)) {
+    if (key.trim().length === 0 || !isRecord(value)) {
+      continue
+    }
+    const motion = pickString(value['motion'], '').trim().slice(0, 80)
+    const rawDialogues = Array.isArray(value['dialogues']) ? value['dialogues'] : []
+    const dialogues = rawDialogues
+      .filter((dialogue): dialogue is string => typeof dialogue === 'string')
+      .map((dialogue) => dialogue.trim().slice(0, 120))
+      .filter((dialogue) => dialogue.length > 0)
+      .slice(0, 20)
+    result[key] = { motion, dialogues }
+  }
+  return result
+}
+
+function mergeModel(persisted: unknown): Live2DConfig {
+  if (!isRecord(persisted)) {
+    return {
+      ...DEFAULT_MODEL,
+      motionMap: { ...DEFAULT_MOTION_MAP },
+      expressionMap: { ...DEFAULT_EXPRESSION_MAP },
+      interactionMap: cloneDefaultInteractionMap(),
+    }
+  }
+  return {
+    path: pickString(persisted['path'], DEFAULT_MODEL.path),
+    motionMap: mergeMotionMap(persisted['motionMap']),
+    // 旧存档没有 expressionMap 字段，这里必须补默认值，否则 5.1 的路由会拿到 undefined
+    expressionMap: mergeExpressionMap(persisted['expressionMap']),
+    enableInteraction:
+      typeof persisted['enableInteraction'] === 'boolean'
+        ? persisted['enableInteraction']
+        : DEFAULT_MODEL.enableInteraction,
+    interactionMap: mergeInteractionMap(persisted['interactionMap']),
+  }
+}
+
+function pickBackgroundType(value: unknown, fallback: BackgroundType): BackgroundType {
+  return value === 'image' || value === 'video' || value === 'none' ? value : fallback
+}
+
+function pickParticleType(value: unknown, fallback: ParticleType): ParticleType {
+  return value === 'none' ||
+    value === 'sakura' ||
+    value === 'star' ||
+    value === 'rain' ||
+    value === 'snow'
+    ? value
+    : fallback
+}
+
+function pickParticleLayer(value: unknown, fallback: ParticleLayer): ParticleLayer {
+  return value === 'background' || value === 'foreground' ? value : fallback
+}
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value))
+}
+
+/**
+ * 粒子配置合并：
+ * - 新存档直接读 layout.particle；
+ * - 旧存档（v1）只有 layout.particleEffect，把它迁移成 particle.type，
+ *   并视为用户手动选择（非 none 时），避免天气立刻覆盖旧观感；
+ * - 字段逐项夹取，坏数据不会把粒子数量撑到几万个。
+ */
+function mergeParticleConfig(persisted: unknown, legacyEffect: unknown): ParticleConfig {
+  if (!isRecord(persisted)) {
+    const legacyType = pickParticleType(legacyEffect, DEFAULT_PARTICLE.type)
+    return {
+      ...DEFAULT_PARTICLE,
+      type: legacyType,
+      isManualOverride: legacyType !== 'none',
+    }
+  }
+
+  const type = pickParticleType(persisted['type'], DEFAULT_PARTICLE.type)
+  const count = clampNumber(
+    Math.round(pickFiniteNumber(persisted['count'], DEFAULT_PARTICLE.count)),
+    0,
+    200,
+  )
+  const speed = clampNumber(
+    pickFiniteNumber(persisted['speed'], DEFAULT_PARTICLE.speed),
+    0.2,
+    3,
+  )
+
+  return {
+    type,
+    count,
+    speed,
+    layer: pickParticleLayer(persisted['layer'], DEFAULT_PARTICLE.layer),
+    isManualOverride: persisted['isManualOverride'] === true,
+  }
+}
+
+function pickWeatherCondition(value: unknown, fallback: WeatherCondition): WeatherCondition {
+  return typeof value === 'string' && WEATHER_CONDITIONS.some((condition) => condition === value)
+    ? (value as WeatherCondition)
+    : fallback
+}
+
+function mergeLayout(persisted: unknown): LayoutConfig {
+  if (!isRecord(persisted)) {
+    return {
+      ...DEFAULT_LAYOUT,
+      particle: { ...DEFAULT_PARTICLE },
+    }
+  }
+  return {
+    ratio: pickRatio(persisted['ratio'], DEFAULT_LAYOUT.ratio),
+    themeColor: pickString(persisted['themeColor'], DEFAULT_LAYOUT.themeColor),
+    // 旧存档没有这些字段，回落默认值即可（backgroundImage 空 = 用渐变兜底）
+    backgroundImage: pickString(persisted['backgroundImage'], DEFAULT_LAYOUT.backgroundImage),
+    backgroundType: pickBackgroundType(persisted['backgroundType'], DEFAULT_LAYOUT.backgroundType),
+    particle: mergeParticleConfig(persisted['particle'], persisted['particleEffect']),
+  }
+}
+
+/** 旧存档没有 environment 块：逐字段校验，坏值回落默认，绝不整块丢弃 */
+function mergeEnvironment(persisted: unknown): EnvironmentConfig {
+  if (!isRecord(persisted)) {
+    return { ...DEFAULT_ENVIRONMENT }
+  }
+
+  const rawCity = persisted['city']
+  const city =
+    typeof rawCity === 'string' && rawCity.trim().length > 0
+      ? rawCity.trim().slice(0, 80)
+      : DEFAULT_ENVIRONMENT.city
+  const rawAutoWeather = persisted['autoWeather']
+  const rawDescription = persisted['description']
+  const rawTemp = pickFiniteNumber(persisted['temp'], DEFAULT_ENVIRONMENT.temp)
+
+  return {
+    city,
+    autoWeather:
+      typeof rawAutoWeather === 'boolean' ? rawAutoWeather : DEFAULT_ENVIRONMENT.autoWeather,
+    currentWeather: pickWeatherCondition(
+      persisted['currentWeather'],
+      DEFAULT_ENVIRONMENT.currentWeather,
+    ),
+    // 天气温度只在 -60 ~ 60 之间有意义：坏数据不应把范围滑块/文案撑爆
+    temp: Math.min(60, Math.max(-60, Math.round(rawTemp))),
+    description:
+      typeof rawDescription === 'string' && rawDescription.trim().length > 0
+        ? rawDescription.trim().slice(0, 40)
+        : DEFAULT_ENVIRONMENT.description,
+    isFallback: persisted['isFallback'] === true,
+    updatedAt: Math.max(0, pickFiniteNumber(persisted['updatedAt'], DEFAULT_ENVIRONMENT.updatedAt)),
+  }
+}
+
+/**
+ * 语音模型配置合并：目录名必须是「安全的单段路径」，否则会把模型指到别处去；
+ * 静音阈值夹到 300~3000 ms，超出这个区间的值在真实对话里都不可用。
+ */
+function mergeVoiceModel(persisted: unknown): VoiceModelConfig {
+  if (!isRecord(persisted)) {
+    return { ...DEFAULT_VOICE_MODEL }
+  }
+  const rawId = persisted['modelId']
+  const modelId =
+    typeof rawId === 'string' && /^[A-Za-z0-9._-]{1,120}$/.test(rawId.trim())
+      ? rawId.trim()
+      : DEFAULT_VOICE_MODEL.modelId
+  const rawLanguage = persisted['language']
+  const language =
+    typeof rawLanguage === 'string' ? rawLanguage.trim().slice(0, 12) : DEFAULT_VOICE_MODEL.language
+
+  return {
+    sttEngine: isSttEngineKind(persisted['sttEngine'])
+      ? persisted['sttEngine']
+      : DEFAULT_VOICE_MODEL.sttEngine,
+    modelId,
+    language,
+    silenceMs: Math.round(
+      clampNumber(
+        pickFiniteNumber(persisted['silenceMs'], DEFAULT_VOICE_MODEL.silenceMs),
+        300,
+        3000,
+      ),
+    ),
+    bargeIn:
+      typeof persisted['bargeIn'] === 'boolean' ? persisted['bargeIn'] : DEFAULT_VOICE_MODEL.bargeIn,
+  }
+}
+
+/**
+ * v1 → v2：把扁平的 layout.particleEffect 迁移进 layout.particle。
+ *
+ * mergeLayout 本身也能兜底处理旧结构，但 migrate 的职责是把「版本差异」
+ * 显式收口一次；这样以后继续演进时，merge 只需要关心字段校验。
+ */
+function migratePersistedState(
+  persistedState: unknown,
+  version: number,
+): PersistedAppState {
+  if (!isRecord(persistedState)) {
+    return { ...INITIAL_STATE }
+  }
+  if (version >= 2) {
+    return persistedState as unknown as PersistedAppState
+  }
+
+  const next: Record<string, unknown> = { ...persistedState }
+  const layout: Record<string, unknown> = isRecord(next['layout']) ? { ...next['layout'] } : {}
+
+  if (!isRecord(layout['particle'])) {
+    const legacyType = pickParticleType(layout['particleEffect'], DEFAULT_PARTICLE.type)
+    layout['particle'] = {
+      type: legacyType,
+      count: DEFAULT_PARTICLE.count,
+      speed: DEFAULT_PARTICLE.speed,
+      layer: DEFAULT_PARTICLE.layer,
+      isManualOverride: legacyType !== 'none',
+    }
+    delete layout['particleEffect']
+  }
+
+  next['layout'] = layout
+  return next as unknown as PersistedAppState
+}
+
+const persistOptions: PersistOptions<AppState, PersistedAppState> = {
+  name: PERSIST_KEY,
+  version: PERSIST_VERSION,
+  storage: createJSONStorage<PersistedAppState>(() => window.localStorage),
+  migrate: migratePersistedState,
+  partialize: (state): PersistedAppState => ({
+    ai: state.ai,
+    model: state.model,
+    layout: state.layout,
+    environment: state.environment,
+    voiceModel: state.voiceModel,
+  }),
+  // 默认的 merge 是浅合并：一旦以后给某个分块加字段，旧存档会缺字段。
+  // 这里改为逐块深合并 + 逐字段校验，旧存档缺什么就补默认值。
+  merge: (persistedState: unknown, currentState: AppState): AppState => {
+    const persisted: Record<string, unknown> = isRecord(persistedState) ? persistedState : {}
+    return {
+      ...currentState,
+      ai: mergeAi(persisted['ai']),
+      model: mergeModel(persisted['model']),
+      layout: mergeLayout(persisted['layout']),
+      environment: mergeEnvironment(persisted['environment']),
+      voiceModel: mergeVoiceModel(persisted['voiceModel']),
+    }
+  },
+}
+
+export const useAppStore = create<AppState>()(
+  persist(
+    (set) => ({
+      ...INITIAL_STATE,
+      voice: { ...DEFAULT_VOICE },
+      weatherSuggestion: null,
+      expensePanelOpen: false,
+      expensePanelRefreshKey: 0,
+      updateAi: (payload) =>
+        set((state) => ({
+          ai: { ...state.ai, ...payload },
+        })),
+      updateModel: (payload) =>
+        set((state) => ({
+          model: { ...state.model, ...payload },
+        })),
+      updateLayout: (payload) =>
+        set((state) => ({
+          layout: { ...state.layout, ...payload },
+        })),
+      updateEnvironment: (payload) =>
+        set((state) => ({
+          environment: { ...state.environment, ...payload },
+        })),
+      updateVoice: (payload) =>
+        set((state) => ({
+          voice: { ...state.voice, ...payload },
+        })),
+      updateVoiceModel: (payload) =>
+        set((state) => ({
+          voiceModel: { ...state.voiceModel, ...payload },
+        })),
+      setWeatherSuggestion: (suggestion) => set({ weatherSuggestion: suggestion }),
+      setExpensePanelOpen: (open) => set({ expensePanelOpen: open }),
+      openExpensePanel: () =>
+        set((state) => ({
+          expensePanelOpen: true,
+          expensePanelRefreshKey: state.expensePanelRefreshKey + 1,
+        })),
+    }),
+    persistOptions,
+  ),
+)

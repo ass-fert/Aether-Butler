@@ -1,0 +1,59 @@
+{
+  "name": "ai-butler",
+  "productName": "AI 管家",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI 管家 — 《碧蓝档案》记忆大厅风格的 Windows 桌面 AI 管家",
+  "author": {
+    "name": "AI Butler Team",
+    "email": "butler@localhost"
+  },
+  "main": "dist-electron/main.js",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run typecheck && vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
+    "rebuild": "node scripts/rebuild-native.cjs",
+    "preview": "vite preview",
+    "pack": "npm run build && electron-builder --config electron-builder.json --dir",
+    "dist": "npm run build && electron-builder --config electron-builder.json"
+  },
+  "dependencies": {
+    "@pixi/unsafe-eval": "^7.4.3",
+    "@runanywhere/electron": "^0.20.31",
+    "@runanywhere/electron-sherpa": "^0.20.31",
+    "better-sqlite3": "13.2.0",
+    "framer-motion": "15.0.2",
+    "lucide-react": "1.89.0",
+    "mqtt": "5.17.0",
+    "node-schedule": "2.1.2",
+    "nodemailer": "10.6.6",
+    "pixi-live2d-display": "0.5.0-beta",
+    "pixi.js": "7.4.3",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "recharts": "^3.11.3",
+    "zustand": "5.1.0"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^4.2.1",
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "24.19.4",
+    "@types/node-schedule": "2.1.8",
+    "@types/nodemailer": "8.0.2",
+    "@types/react": "18.3.32",
+    "@types/react-dom": "18.3.7",
+    "@vitejs/plugin-react": "4.7.0",
+    "autoprefixer": "10.7.1",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "postcss": "8.5.34",
+    "tailwindcss": "3.4.19",
+    "typescript": "5.9.3",
+    "vite": "6.4.6",
+    "vite-plugin-electron": "1.2.0"
+  }
+}
