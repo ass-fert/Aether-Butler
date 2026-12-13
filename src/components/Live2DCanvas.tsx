@@ -6,9 +6,15 @@ import '@pixi/unsafe-eval'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { Live2DModel } from 'pixi-live2d-display/cubism4'
+import { CameraTrackError, cameraTrackErrorMessage, startCameraGaze } from '@/core/cameraGaze'
+import type { CameraGazeHandle, CameraGazeSample } from '@/core/cameraGaze'
+import type { HandGestureEvent } from '@/core/gestureTypes'
+import { startMicAmplitude } from '@/core/micAmplitude'
+import type { MicAmplitudeHandle } from '@/core/micAmplitude'
 import type { Live2DControlApi } from '@/types/live2d'
 import { DEFAULT_MODEL_URL } from '@/core/modelDefaults'
 import { isSleeping, useSleeping } from '@/core/sleepState'
+import { isWindowFocused, useWindowFocused } from '@/core/windowFocus'
 import { useAppStore } from '@/store/useAppStore'
 import type { ModelDescriptor } from '../../shared/ipc'
 
@@ -32,6 +38,10 @@ const FALLBACK_MOTION = 'Idle'
 /** Cubism 标准嘴型参数 */
 const MOUTH_PARAMETER_ID = 'ParamMouthOpenY'
 
+/** 音乐律动使用的 Cubism 标准参数 */
+const BODY_ANGLE_PARAMETER_ID = 'ParamBodyAngleX'
+const HEAD_TILT_PARAMETER_ID = 'ParamAngleZ'
+
 /**
  * 嘴型归零后保持 override 的时间。
  * 立即释放的话，下一帧动作/物理可能又把嘴拉开；保持一小段时间再交还控制权，
@@ -47,9 +57,48 @@ const SWIPE_MAX_DURATION_MS = 500
 /** 全局互动冷却，防止连续点击刷屏/动作队列卡死 */
 const INTERACTION_COOLDOWN_MS = 1500
 
+/** 窗口聚焦时的目标帧率 */
+const ACTIVE_FPS = 60
+
+/**
+ * 窗口失焦时的目标帧率（Sprint 8.2）。
+ * 15fps 仍能维持呼吸/眨眼/待机动作，肉眼几乎无感，但 GPU 占用会显著下降。
+ */
+const BACKGROUND_FPS = 15
+
+/** 手势动作冷却：1.5 秒内最多触发一次，防止连续误触 */
+const GESTURE_COOLDOWN_MS = 1500
+
+/** 音乐律动的幅度：Cubism 参数单位，值刻意很小，避免看起来像抽搐 */
+const RHYTHM_BODY_AMPLITUDE = 3.2
+const RHYTHM_HEAD_AMPLITUDE = 2
+const RHYTHM_MIC_BODY_BOOST = 4
+const RHYTHM_MIC_HEAD_BOOST = 1.2
+
+interface RhythmRuntimeSettings {
+  active: boolean
+  bpm: number
+  useMicrophone: boolean
+}
+
+/**
+ * 摄像头归一化视线（-1~1）映射到舞台坐标的幅度。
+ * 不取满是因为模型眼睛的可转动范围有限，取太满会「翻白眼」。
+ */
+const CAMERA_GAZE_RANGE_X = 0.42
+const CAMERA_GAZE_RANGE_Y = 0.32
+
 export interface Live2DCanvasProps {
   /** 命中后把随机台词交给 App：App 负责落聊天列表与 TTS */
   onInteraction?: (dialogue: string) => void
+  /**
+   * 摄像头启动/运行失败的通知出口。
+   * 画布内部已经负责把 cameraTrack 回滚为 false，这里只把可读原因交给 App，
+   * 由 App 同时写入 System 消息与 Toast。
+   */
+  onCameraTrackError?: (message: string) => void
+  /** 识别到目标手势时通知 App，用于右下角的轻量提示 */
+  onGestureDetected?: (event: HandGestureEvent) => void
 }
 
 /**
@@ -108,14 +157,37 @@ function extractRenderOrders(internalModel: unknown): unknown {
   return candidates.find((value) => Array.isArray(value) || ArrayBuffer.isView(value))
 }
 
-export default function Live2DCanvas({ onInteraction }: Live2DCanvasProps): ReactElement {
+export default function Live2DCanvas({
+  onInteraction,
+  onCameraTrackError,
+  onGestureDetected,
+}: Live2DCanvasProps): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [isLoading, setIsLoading] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
   const onInteractionRef = useRef<Live2DCanvasProps['onInteraction']>(onInteraction)
+  const onCameraTrackErrorRef =
+    useRef<Live2DCanvasProps['onCameraTrackError']>(onCameraTrackError)
+  const onGestureDetectedRef =
+    useRef<Live2DCanvasProps['onGestureDetected']>(onGestureDetected)
   const lastInteractionAtRef = useRef<number>(0)
+  /** 手势动作冷却时间戳（performance.now） */
+  const lastGestureAtRef = useRef<number>(0)
+  /** 摄像头分析循环句柄：失焦/休眠时暂停 rAF，但不释放摄像头 */
+  const cameraGazeHandleRef = useRef<CameraGazeHandle | null>(null)
+  /** 麦克风环境音振幅 0~1，由 micAmplitude 更新，供每帧律动读取 */
+  const micLevelRef = useRef<number>(0)
+  /** 律动运行参数：由 React effect 更新，模型每帧 patch 读取 */
+  const rhythmRuntimeRef = useRef<RhythmRuntimeSettings>({
+    active: false,
+    bpm: 100,
+    useMicrophone: false,
+  })
+  const previousRhythmActiveRef = useRef<boolean>(false)
 
   onInteractionRef.current = onInteraction
+  onCameraTrackErrorRef.current = onCameraTrackError
+  onGestureDetectedRef.current = onGestureDetected
 
   /**
    * PixiJS 实例引用（Sprint 7.1）。
@@ -124,22 +196,45 @@ export default function Live2DCanvas({ onInteraction }: Live2DCanvasProps): Reac
    */
   const appRef = useRef<Application<HTMLCanvasElement> | null>(null)
 
+  /**
+   * 模型实例引用。
+   * 视线相关的 effect 与模型加载 effect 是分开的：摄像头/鼠标开关变化时
+   * 不应该重建画布，所以它们只能通过 ref 拿到「当前这一刻」的模型。
+   */
+  const modelRef = useRef<Live2DModel | null>(null)
+
   // 只订阅 model.path：其它配置变化不该重建画布
   const modelPath = useAppStore((state) => state.model.path)
   const modelUrl = normalizeModelUrl(modelPath)
 
+  // 视线控制三态：摄像头 > 鼠标 > 静止
+  const cameraTrack = useAppStore((state) => state.model.cameraTrack)
+  const mouseTrack = useAppStore((state) => state.model.mouseTrack)
+  const updateModel = useAppStore((state) => state.updateModel)
+  const rhythm = useAppStore((state) => state.model.rhythm)
+  const mediaPlaying = useAppStore((state) => state.currentMedia.isPlaying)
+
   // 休眠状态：变化时暂停/恢复渲染循环
   const sleeping = useSleeping()
+  // 窗口聚焦状态：失焦时降频而不是停表（用户可能只是切去查资料）
+  const focused = useWindowFocused()
 
   /**
-   * 休眠联动：只做「启停 ticker」这一件事。
+   * 渲染节流（Sprint 8.2）。
    *
-   * 用状态机（sleeping 布尔）而不是散落的 stop/start 调用：
-   * - 重复收到 system-sleep 不会重复 stop（stop 本身幂等，但状态机让它更明确）
-   * - 组件重建（换模型）时，创建流程会读一次 isSleeping() 决定初始状态，
-   *   所以不会出现「以为在休眠、其实 ticker 在跑」的错位
-   */
+   * 优先级：系统休眠 > 窗口失焦 > 正常满帧。
+   * - 休眠：ticker.stop()，一帧都不跑，唤醒事件到达前不会被 focus 事件拉起来；
+   * - 失焦：ticker.maxFPS = 15，继续跑但大幅降频；
+   * - 聚焦：maxFPS = 60，start() 对已运行的 ticker 是幂等的。
+   *
+   * 组件重建（换模型）时，创建流程会读 isSleeping() / isWindowFocused()
+   * 决定初始状态，所以不会出现「以为在休眠、其实 ticker 在跑」的错位。
+  */
   useEffect(() => {
+    // 性能隔离：失焦/休眠时同步暂停摄像头的 Face + Gesture 分析循环。
+    // 放在 appRef 判空之前：模型重载期间 appRef 为空，但摄像头循环可能已经在跑。
+    cameraGazeHandleRef.current?.setPaused(sleeping || !focused)
+
     const app = appRef.current
     if (app === null) {
       return
@@ -147,13 +242,282 @@ export default function Live2DCanvas({ onInteraction }: Live2DCanvasProps): Reac
 
     if (sleeping) {
       app.ticker.stop()
-      console.info('[Live2DCanvas] 已暂停渲染（系统休眠）')
-    } else {
-      // start() 对已运行的 ticker 是幂等的，不需要先判断
-      app.ticker.start()
-      console.info('[Live2DCanvas] 已恢复渲染')
+      console.info('[Live2DCanvas] 已暂停渲染（系统休眠，优先级高于窗口焦点）')
+      return
     }
-  }, [sleeping])
+
+    app.ticker.maxFPS = focused ? ACTIVE_FPS : BACKGROUND_FPS
+    app.ticker.start()
+    console.info(
+      focused
+        ? `[Live2DCanvas] 窗口聚焦，恢复 ${ACTIVE_FPS}fps`
+        : `[Live2DCanvas] 窗口失焦，降频至 ${BACKGROUND_FPS}fps`,
+    )
+  }, [sleeping, focused])
+
+  /**
+   * 音乐律动参数同步（Sprint 8.4）。
+   *
+   * 只更新「这一刻应该以什么参数运行」，不在 React 里驱动每帧：
+   * 真正的正弦计算在模型 update patch 里完成，避免 60fps setState。
+   *
+   * 性能隔离：失焦或休眠时 active=false，update patch 会把身体/头部角度
+   * 平滑归零后停止写入，把参数控制权交还给模型自身的待机动作。
+   */
+  useEffect(() => {
+    const active = rhythm.enabled && mediaPlaying && focused && !sleeping
+    rhythmRuntimeRef.current = {
+      active,
+      bpm: Math.min(180, Math.max(60, Math.round(rhythm.bpm))),
+      useMicrophone: rhythm.useMicrophone,
+    }
+    if (!active) {
+      micLevelRef.current = 0
+    }
+    if (previousRhythmActiveRef.current !== active) {
+      previousRhythmActiveRef.current = active
+      console.info(
+        active
+          ? `[Live2DCanvas] 音乐律动已开启（${String(rhythm.bpm)} BPM）`
+          : '[Live2DCanvas] 音乐律动已暂停，身体角度将平滑归零',
+      )
+    }
+  }, [rhythm.enabled, rhythm.bpm, rhythm.useMicrophone, mediaPlaying, focused, sleeping])
+
+  /**
+   * 麦克风环境音分析（可选支路）。
+   * 只在「律动开启 + 用户勾选麦克风 + 媒体正在播放 + 窗口聚焦 + 未休眠」时占用麦克风；
+   * 语音识别优先，micLease 会拒绝律动的非抢占申请。
+   */
+  useEffect(() => {
+    const active =
+      rhythm.enabled && rhythm.useMicrophone && mediaPlaying && focused && !sleeping
+    if (!active) {
+      micLevelRef.current = 0
+      return
+    }
+
+    let disposed = false
+    let handle: MicAmplitudeHandle | null = null
+    void startMicAmplitude((level) => {
+      if (!disposed) {
+        micLevelRef.current = level
+      }
+    })
+      .then((created) => {
+        if (disposed) {
+          created.stop()
+          return
+        }
+        handle = created
+        console.info('[Live2DCanvas] 麦克风律动已启用')
+      })
+      .catch((error: unknown) => {
+        console.warn('[Live2DCanvas] 麦克风律动不可用:', toMessage(error))
+        micLevelRef.current = 0
+      })
+
+    return () => {
+      disposed = true
+      handle?.stop()
+      handle = null
+      micLevelRef.current = 0
+    }
+  }, [rhythm.enabled, rhythm.useMicrophone, mediaPlaying, focused, sleeping])
+
+  /**
+   * 鼠标视线跟随（次高优先级）。
+   *
+   * 三态由一个 effect 统一裁决，依赖数组只有 cameraTrack / mouseTrack：
+   * - 摄像头开：直接 return，绝不注册 mousemove；
+   * - 摄像头关 + 鼠标开：注册全局 mousemove；
+   * - 两者都关：把视线收回模型中心。
+   *
+   * 上一状态的监听由 React 在 effect 重跑前自动执行 cleanup，removeEventListener
+   * 与 addEventListener 用的是同一个函数引用，不会残留「僵尸监听」。
+   */
+  useEffect(() => {
+    const container = containerRef.current
+    if (container === null) {
+      return
+    }
+
+    const focusModelAtCenter = (): void => {
+      const model = modelRef.current
+      const app = appRef.current
+      if (model === null || model.destroyed || app === null) {
+        return
+      }
+      model.focus(app.screen.width / 2, app.screen.height / 2)
+    }
+
+    // 最高优先级：摄像头接管。这里不注册任何鼠标监听。
+    if (cameraTrack) {
+      return
+    }
+
+    // 最低优先级：鼠标也关闭，平滑回到正视前方。
+    if (!mouseTrack) {
+      focusModelAtCenter()
+      return
+    }
+
+    const handleMouseMove = (event: MouseEvent): void => {
+      // 双保险：即使 React 的 cleanup 还没落地，只要摄像头已接管就不再响应鼠标，
+      // 避免切换瞬间摄像头与鼠标同时写 focus 造成视线抖动。
+      const tracking = useAppStore.getState().model
+      if (tracking.cameraTrack || !tracking.mouseTrack) {
+        return
+      }
+      const model = modelRef.current
+      if (model === null || model.destroyed) {
+        return
+      }
+      const rect = container.getBoundingClientRect()
+      if (rect.width === 0 || rect.height === 0) {
+        return
+      }
+      model.focus(event.clientX - rect.left, event.clientY - rect.top)
+    }
+
+    // 从摄像头切回鼠标时，先把视线从摄像头最后的位置收回中心；
+    // 之后第一个 mousemove 会立即接管，不会卡在旧坐标。
+    focusModelAtCenter()
+    window.addEventListener('mousemove', handleMouseMove, { passive: true })
+
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove)
+    }
+  }, [cameraTrack, mouseTrack])
+
+  /**
+   * 摄像头视线追踪（最高优先级）。
+   *
+   * 开关打开 → 启动摄像头 + MediaPipe 循环；开关关闭 / 组件卸载 → abort 并 stop()。
+   * 失败时先把 cameraTrack 回滚为 false（让鼠标或静止逻辑立刻接管），
+   * 再把可读文案交给 App。启动过程被 abort 属于正常控制流，不弹错误。
+   */
+  useEffect(() => {
+    if (!cameraTrack) {
+      return
+    }
+
+    const controller = new AbortController()
+    let disposed = false
+    let reported = false
+    let handle: CameraGazeHandle | null = null
+
+    const applyGaze = (sample: CameraGazeSample): void => {
+      // 关闭开关后可能还有一帧 rAF 回调在路上：以 store 的实时值为准，
+      // 绝不能让已经关闭的摄像头继续写模型视线。
+      if (!useAppStore.getState().model.cameraTrack) {
+        return
+      }
+      const model = modelRef.current
+      const app = appRef.current
+      if (model === null || model.destroyed || app === null) {
+        return
+      }
+      const stageWidth = app.screen.width
+      const stageHeight = app.screen.height
+      model.focus(
+        stageWidth / 2 + sample.x * stageWidth * CAMERA_GAZE_RANGE_X,
+        stageHeight / 2 + sample.y * stageHeight * CAMERA_GAZE_RANGE_Y,
+      )
+    }
+
+    /**
+     * 手势 → 动作（Sprint 8.4）。
+     *
+     * 1.5 秒全局冷却在这里做：即使摄像头每 220ms 上报一次稳定手势，
+     * 也只会每 1.5 秒触发一次动作，避免「比耶一次播十个 Happy」。
+     */
+    const handleGesture = (event: HandGestureEvent): void => {
+      const state = useAppStore.getState()
+      if (!state.model.gestures.enabled) {
+        return
+      }
+      const now = performance.now()
+      if (now - lastGestureAtRef.current < GESTURE_COOLDOWN_MS) {
+        return
+      }
+      lastGestureAtRef.current = now
+
+      const motion = state.model.gestures.motionMap[event.kind].trim()
+      if (motion.length > 0) {
+        const control = window.playLive2D
+        if (control !== undefined) {
+          void control
+            .motion(motion)
+            .then((started) => {
+              if (started) {
+                return
+              }
+              // 映射组在模型里不存在时退一步播 Idle，至少给用户一个「收到了」的反馈
+              console.warn(
+                `[Live2DCanvas] 手势动作组「${motion}」不存在，改用 ${FALLBACK_MOTION}`,
+              )
+              return control.motion(FALLBACK_MOTION).then(() => undefined)
+            })
+            .catch((motionError: unknown) => {
+              console.warn('[Live2DCanvas] 手势动作播放失败:', toMessage(motionError))
+            })
+        }
+      }
+
+      console.info(
+        `[Live2DCanvas] 识别到手势 ${event.kind}（${event.score.toFixed(2)}）→ ${
+          motion.length > 0 ? motion : '不触发动作'
+        }`,
+      )
+      onGestureDetectedRef.current?.(event)
+    }
+
+    const reportFailure = (reason: unknown): void => {
+      if (disposed || reported) {
+        return
+      }
+      reported = true
+      console.error('[Live2DCanvas] 摄像头视线追踪失败:', reason)
+      // 必须先回滚状态：UI 开关、鼠标监听与静止回正都依赖这个布尔
+      updateModel({ cameraTrack: false })
+      onCameraTrackErrorRef.current?.(cameraTrackErrorMessage(reason))
+    }
+
+    // 等第一帧检测结果期间先看正前方，避免停在鼠标最后的位置
+    applyGaze({ x: 0, y: 0 })
+
+    void startCameraGaze(applyGaze, {
+      signal: controller.signal,
+      onFatalError: reportFailure,
+      onGesture: handleGesture,
+      enableGestures: true,
+    })
+      .then((created) => {
+        if (disposed) {
+          created.stop()
+          return
+        }
+        handle = created
+        cameraGazeHandleRef.current = created
+        // 启动可能发生在失焦/休眠期间：先按当前状态决定是否立即暂停
+        created.setPaused(isSleeping() || !isWindowFocused())
+      })
+      .catch((reason: unknown) => {
+        if (reason instanceof CameraTrackError && reason.code === 'aborted') {
+          return
+        }
+        reportFailure(reason)
+      })
+
+    return () => {
+      disposed = true
+      controller.abort()
+      cameraGazeHandleRef.current = null
+      handle?.stop()
+      handle = null
+    }
+  }, [cameraTrack, updateModel])
 
   useEffect(() => {
     const container = containerRef.current
@@ -174,6 +538,12 @@ export default function Live2DCanvas({ onInteraction }: Live2DCanvasProps): Reac
     let mouthOverride = false
     let mouthReleaseTimer: number | null = null
 
+    /** 音乐律动的每帧状态：只在写入/归零期间改参数 */
+    let rhythmPhase = 0
+    let rhythmBody = 0
+    let rhythmHead = 0
+    let rhythmWriting = false
+
     try {
       // PixiJS v7：构造函数同步完成 WebGL 上下文创建，没有 v8 的 await app.init()
       const pixi = new Application<HTMLCanvasElement>({
@@ -188,6 +558,10 @@ export default function Live2DCanvas({ onInteraction }: Live2DCanvasProps): Reac
       created = pixi
       container.appendChild(pixi.view)
       appRef.current = pixi
+
+      // 初始帧率按「创建这一刻」的焦点状态决定：
+      // 若应用是在后台被拉起，不要先用 60fps 跑一帧再等 focus 事件。
+      pixi.ticker.maxFPS = isWindowFocused() ? ACTIVE_FPS : BACKGROUND_FPS
 
       // 如果画布是在休眠期间创建的，别让构造函数默认启动的 ticker 白跑
       if (isSleeping()) {
@@ -204,21 +578,6 @@ export default function Live2DCanvas({ onInteraction }: Live2DCanvasProps): Reac
     }
 
     const app = created
-
-    /**
-     * 全局鼠标移动 → 模型视线跟随。
-     * focus() 收世界坐标（stage 系），所以统一减去容器 rect；只用到方向，距离无关。
-     */
-    const handleMouseMove = (event: MouseEvent): void => {
-      if (model === null || model.destroyed) {
-        return
-      }
-      const rect = container.getBoundingClientRect()
-      if (rect.width === 0 || rect.height === 0) {
-        return
-      }
-      model.focus(event.clientX - rect.left, event.clientY - rect.top)
-    }
 
     /** 把模型按比例塞进画布并居中 */
     const layout = (): void => {
@@ -407,6 +766,7 @@ export default function Live2DCanvas({ onInteraction }: Live2DCanvasProps): Reac
         }
 
         model = loaded
+        modelRef.current = loaded
         baseSize = { width: loaded.width, height: loaded.height }
 
         /**
@@ -432,20 +792,69 @@ export default function Live2DCanvas({ onInteraction }: Live2DCanvasProps): Reac
           typeof setParameter === 'function' &&
           typeof originalUpdate === 'function'
         ) {
+          /**
+           * 音乐律动：在模型自己的 update（动作/物理）之后覆写身体与头部角度。
+           * 正弦相位按 BPM 推进；麦克风开启时用环境音振幅调制幅度。
+           * 停止播放/关闭开关后，先指数归零再停止写入，避免身体停在歪斜姿态。
+           */
+          const applyRhythm = (deltaSeconds: number): void => {
+            const settings = rhythmRuntimeRef.current
+            const dt =
+              Number.isFinite(deltaSeconds) && deltaSeconds > 0
+                ? Math.min(0.1, deltaSeconds)
+                : 1 / 60
+
+            if (settings.active) {
+              rhythmPhase += (settings.bpm / 60) * Math.PI * 2 * dt
+              const mic = settings.useMicrophone
+                ? Math.min(1, Math.max(0, micLevelRef.current))
+                : 0
+              const bodyTarget =
+                Math.sin(rhythmPhase) * (RHYTHM_BODY_AMPLITUDE + mic * RHYTHM_MIC_BODY_BOOST)
+              const headTarget =
+                Math.sin(rhythmPhase * 0.5 + 0.8) *
+                (RHYTHM_HEAD_AMPLITUDE + mic * RHYTHM_MIC_HEAD_BOOST)
+              const ease = Math.min(1, dt * 8)
+              rhythmBody += (bodyTarget - rhythmBody) * ease
+              rhythmHead += (headTarget - rhythmHead) * ease
+              rhythmWriting = true
+            } else if (rhythmWriting) {
+              const ease = Math.min(1, dt * 6)
+              rhythmBody += (0 - rhythmBody) * ease
+              rhythmHead += (0 - rhythmHead) * ease
+              if (Math.abs(rhythmBody) < 0.02 && Math.abs(rhythmHead) < 0.02) {
+                rhythmBody = 0
+                rhythmHead = 0
+                rhythmWriting = false
+                console.info('[Live2DCanvas] 音乐律动角度已平滑归零')
+                return
+              }
+            } else {
+              return
+            }
+
+            try {
+              setParameter.call(mouthCore, BODY_ANGLE_PARAMETER_ID, rhythmBody)
+              setParameter.call(mouthCore, HEAD_TILT_PARAMETER_ID, rhythmHead)
+            } catch {
+              // 个别模型没有这两个参数：静默跳过，不影响其它渲染
+            }
+          }
+
           internalModelHost.update = function patchedUpdate(
             this: unknown,
             dt: number,
             now?: number,
           ): void {
             originalUpdate.call(this, dt, now)
-            if (!mouthOverride) {
-              return
+            if (mouthOverride) {
+              try {
+                setParameter.call(mouthCore, MOUTH_PARAMETER_ID, mouthValue)
+              } catch {
+                // 个别模型没有该参数：静默跳过，不能影响渲染循环
+              }
             }
-            try {
-              setParameter.call(mouthCore, MOUTH_PARAMETER_ID, mouthValue)
-            } catch {
-              // 个别模型没有该参数：静默跳过，不能影响渲染循环
-            }
+            applyRhythm(dt)
           }
         }
 
@@ -509,7 +918,12 @@ export default function Live2DCanvas({ onInteraction }: Live2DCanvasProps): Reac
           console.warn('[Live2DCanvas] 待机动作播放失败:', toMessage(motionError))
         })
 
-        window.addEventListener('mousemove', handleMouseMove)
+        // 模型就绪时按当前视线模式决定初始朝向：
+        // 摄像头模式等首帧检测、静止模式直接看正前方，都不继承上一个模型的位置。
+        const initialTracking = useAppStore.getState().model
+        if (initialTracking.cameraTrack || !initialTracking.mouseTrack) {
+          loaded.focus(app.screen.width / 2, app.screen.height / 2)
+        }
 
         const api: Live2DControlApi = {
           motion: (name) => loaded.motion(name),
@@ -753,8 +1167,9 @@ export default function Live2DCanvas({ onInteraction }: Live2DCanvasProps): Reac
     return () => {
       disposed = true
 
-      // 0. 先断开实例引用：休眠 effect 若在清理后触发，不能去操作已销毁的 app
+      // 0. 先断开实例引用：休眠 effect / 视线 effect 若在清理后触发，不能操作已销毁的实例
       appRef.current = null
+      modelRef.current = null
 
       // 0.1 嘴型覆写必须一起清理，否则换模型/卸载后 releaseTimer 还会操作旧实例
       if (mouthReleaseTimer !== null) {
@@ -767,7 +1182,6 @@ export default function Live2DCanvas({ onInteraction }: Live2DCanvasProps): Reac
       // 1. 先断开观察者与监听，避免销毁过程中再收到回调
       resizeObserver?.disconnect()
       resizeObserver = null
-      window.removeEventListener('mousemove', handleMouseMove)
       window.removeEventListener('resize', layout)
       detachInteraction?.()
       detachInteraction = null

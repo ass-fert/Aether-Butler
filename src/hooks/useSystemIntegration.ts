@@ -1,0 +1,328 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { MutableRefObject } from 'react'
+import { subscribePluginEvents } from '@/core/eventBus'
+import type { HandGestureEvent } from '@/core/gestureTypes'
+import { isSleeping, setSleeping, useSleeping } from '@/core/sleepState'
+import { setPreferredVoice, ttsService } from '@/core/ttsService'
+import { applyUpdateEvent } from '@/core/updateStatus'
+import { useProactiveHeartbeat } from '@/core/useProactiveHeartbeat'
+import { stopAllLipSync } from '@/core/voiceService'
+import { useWeather } from '@/hooks/useWeather'
+import { useAppStore } from '@/store/useAppStore'
+import type { BackgroundType } from '@/store/useAppStore'
+import type { ButlerApi, HeartbeatTrigger, LanMessageEnvelope } from '../../shared/ipc'
+import type { AssistantSpeakMode } from './useChatPipeline'
+
+/**
+ * 系统集成层（Sprint 1.0 重构）。
+ *
+ * 负责所有「App 之外的系统」：
+ * - 休眠/唤醒、自动更新、主动问候、插件自定义事件、局域网遥控、TTS 音色；
+ * - 天气轮询、启动自检；
+ * - 窗口焦点/背景视频节流；
+ * - 摄像头开关与失败 Toast、手势识别提示。
+ *
+ * 麦克风的启停仍由 useVoiceEngine（对话 Hook）持有，本 Hook 只负责休眠时
+ * 强制关语音，保证麦克风不会在锁屏后继续收音。
+ */
+
+export interface SystemIntegrationOptions {
+  isGenerating: boolean
+  addSystemMessage: (content: string) => void
+  appendAssistantMessage: (text: string, speakMode?: AssistantSpeakMode) => void
+  submitUserInput: (text: string, source: 'text' | 'voice') => Promise<void>
+  backgroundType: BackgroundType
+  backgroundImage: string
+}
+
+export interface SystemIntegration {
+  sleeping: boolean
+  backgroundVideoRef: MutableRefObject<HTMLVideoElement | null>
+  cameraNotice: string | null
+  gestureNotice: HandGestureEvent | null
+  handleToggleCameraTrack: () => void
+  handleCameraTrackError: (message: string) => void
+  handleGestureDetected: (event: HandGestureEvent) => void
+}
+
+export function useSystemIntegration(
+  options: SystemIntegrationOptions,
+): SystemIntegration {
+  const {
+    isGenerating,
+    addSystemMessage,
+    appendAssistantMessage,
+    submitUserInput,
+    backgroundType,
+    backgroundImage,
+  } = options
+
+  const updateModel = useAppStore((state) => state.updateModel)
+  const currentCharacterVoiceId = useAppStore(
+    (state) => state.characters[state.currentCharacterId]?.voiceId ?? '',
+  )
+
+  const sleeping = useSleeping()
+  useWeather()
+
+  const [cameraNotice, setCameraNotice] = useState<string | null>(null)
+  const [gestureNotice, setGestureNotice] = useState<HandGestureEvent | null>(null)
+  const cameraNoticeTimerRef = useRef<number | null>(null)
+  const gestureNoticeTimerRef = useRef<number | null>(null)
+  const backgroundVideoRef = useRef<HTMLVideoElement | null>(null)
+
+  const isGeneratingRef = useRef<boolean>(isGenerating)
+  isGeneratingRef.current = isGenerating
+
+  const submitUserInputRef = useRef(submitUserInput)
+  submitUserInputRef.current = submitUserInput
+
+  const handleProactiveMessage = useCallback(
+    (text: string, trigger: HeartbeatTrigger): void => {
+      appendAssistantMessage(text, 'always')
+      console.info('[heartbeat] 主动问候已加入聊天:', trigger.type)
+      void window.electronAPI.broadcastLan({
+        type: 'ai_reply',
+        text,
+        at: Date.now(),
+      })
+    },
+    [appendAssistantMessage],
+  )
+
+  useProactiveHeartbeat({
+    isBusy: () =>
+      isGeneratingRef.current || useAppStore.getState().voice.state === 'speaking',
+    onMessage: handleProactiveMessage,
+  })
+
+  /**
+   * 背景视频节流：系统休眠 > 窗口失焦 > 正常播放。
+   * 视频元素是条件渲染的，背景变化时必须重跑 effect 等新 <video> 挂载。
+   */
+  useEffect(() => {
+    const video = backgroundVideoRef.current
+    if (video === null) {
+      return
+    }
+
+    const syncPlayback = (): void => {
+      if (isSleeping() || !document.hasFocus()) {
+        video.pause()
+        return
+      }
+      void video.play().catch(() => {
+        // 自动播放被拒绝 / 视频尚未就绪：静默降级
+      })
+    }
+
+    syncPlayback()
+    window.addEventListener('blur', syncPlayback)
+    window.addEventListener('focus', syncPlayback)
+
+    return () => {
+      window.removeEventListener('blur', syncPlayback)
+      window.removeEventListener('focus', syncPlayback)
+      video.pause()
+    }
+  }, [backgroundType, backgroundImage, sleeping])
+
+  // 启动自检：没填 API Key 直接提示
+  const bootCheckedRef = useRef(false)
+  useEffect(() => {
+    if (bootCheckedRef.current) {
+      return
+    }
+    bootCheckedRef.current = true
+
+    const { ai } = useAppStore.getState()
+    if (ai.apiKey.trim().length === 0) {
+      addSystemMessage('请先在代码或设置中填入 API Key（设置面板将在 Sprint 5.3 接入）')
+    }
+  }, [addSystemMessage])
+
+  // 休眠/唤醒：先停音频，再改状态；休眠时释放麦克风
+  useEffect(() => {
+    const bridge: ButlerApi | undefined = window.electronAPI
+    if (bridge === undefined) {
+      return
+    }
+
+    const offSleep = bridge.onSystemSleep(() => {
+      console.info('[sleep] 收到 system-sleep')
+      stopAllLipSync()
+      ttsService.stop()
+      useAppStore.getState().updateVoice({
+        enabled: false,
+        state: 'idle',
+        interim: '',
+        error: null,
+      })
+      setSleeping(true)
+    })
+
+    const offWake = bridge.onSystemWake(() => {
+      console.info('[sleep] 收到 system-wake')
+      setSleeping(false)
+    })
+
+    return () => {
+      offSleep()
+      offWake()
+    }
+  }, [])
+
+  // 自动更新状态：全局订阅，抽屉关闭时也要保持最新
+  useEffect(() => {
+    const bridge: ButlerApi | undefined = window.electronAPI
+    if (bridge === undefined) {
+      return
+    }
+    const offUpdate = bridge.onUpdateStatus(applyUpdateEvent)
+    return () => {
+      offUpdate()
+    }
+  }, [])
+
+  // 主动问候开关/冷却时间同步到主进程
+  useEffect(() => {
+    const bridge: ButlerApi | undefined = window.electronAPI
+    if (bridge === undefined) {
+      return
+    }
+
+    const sync = (): void => {
+      const state = useAppStore.getState()
+      void bridge.syncHeartbeatState({
+        enabled: state.proactive.enabled,
+        lastInteractionAt: state.lastActiveInteractionTime,
+      })
+    }
+
+    sync()
+    return useAppStore.subscribe((state, previous) => {
+      if (
+        state.proactive.enabled !== previous.proactive.enabled ||
+        state.lastActiveInteractionTime !== previous.lastActiveInteractionTime
+      ) {
+        sync()
+      }
+    })
+  }, [])
+
+  // 插件自定义事件
+  useEffect(() => {
+    return subscribePluginEvents((payload) => {
+      console.info('[plugin] 自定义事件:', payload.event, payload.data)
+      const data: unknown = payload.data
+      if (
+        typeof data === 'object' &&
+        data !== null &&
+        'message' in data &&
+        typeof data.message === 'string' &&
+        data.message.trim().length > 0
+      ) {
+        addSystemMessage(`🔌 ${data.message.slice(0, 300)}`)
+      }
+    })
+  }, [addSystemMessage])
+
+  // 角色切换 → TTS 音色
+  useEffect(() => {
+    setPreferredVoice(currentCharacterVoiceId.length > 0 ? currentCharacterVoiceId : null)
+  }, [currentCharacterVoiceId])
+
+  // 局域网手机遥控：文字走完整对话流水线，动作直接驱动 Live2D
+  useEffect(() => {
+    const bridge: ButlerApi | undefined = window.electronAPI
+    if (bridge === undefined) {
+      return
+    }
+
+    return bridge.onLanMessage((envelope: LanMessageEnvelope) => {
+      if (envelope.message.type === 'chat') {
+        void submitUserInputRef.current(envelope.message.text, 'text')
+        return
+      }
+      if (envelope.message.type === 'motion') {
+        const control = window.playLive2D
+        if (control === undefined) {
+          console.warn('[lan] Live2D 尚未就绪，忽略动作:', envelope.message.action)
+          return
+        }
+        void control
+          .motion(envelope.message.action)
+          .then((started) => {
+            if (!started) {
+              return control.motion('Idle').then(() => undefined)
+            }
+            return undefined
+          })
+          .catch((error: unknown) => {
+            console.warn(
+              '[lan] 手机动作播放失败:',
+              error instanceof Error ? error.message : String(error),
+            )
+          })
+      }
+    })
+  }, [])
+
+  const showCameraNotice = useCallback((message: string): void => {
+    setCameraNotice(message)
+    if (cameraNoticeTimerRef.current !== null) {
+      window.clearTimeout(cameraNoticeTimerRef.current)
+    }
+    cameraNoticeTimerRef.current = window.setTimeout(() => {
+      setCameraNotice(null)
+      cameraNoticeTimerRef.current = null
+    }, 6000)
+  }, [])
+
+  const handleToggleCameraTrack = useCallback((): void => {
+    const current = useAppStore.getState().model.cameraTrack
+    updateModel({ cameraTrack: !current })
+  }, [updateModel])
+
+  const handleCameraTrackError = useCallback(
+    (message: string): void => {
+      addSystemMessage(`📷 ${message}`)
+      showCameraNotice(message)
+    },
+    [addSystemMessage, showCameraNotice],
+  )
+
+  const handleGestureDetected = useCallback((event: HandGestureEvent): void => {
+    setGestureNotice(event)
+    if (gestureNoticeTimerRef.current !== null) {
+      window.clearTimeout(gestureNoticeTimerRef.current)
+    }
+    gestureNoticeTimerRef.current = window.setTimeout(() => {
+      setGestureNotice(null)
+      gestureNoticeTimerRef.current = null
+    }, 2400)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (cameraNoticeTimerRef.current !== null) {
+        window.clearTimeout(cameraNoticeTimerRef.current)
+        cameraNoticeTimerRef.current = null
+      }
+      if (gestureNoticeTimerRef.current !== null) {
+        window.clearTimeout(gestureNoticeTimerRef.current)
+        gestureNoticeTimerRef.current = null
+      }
+    }
+  }, [])
+
+  return {
+    sleeping,
+    backgroundVideoRef,
+    cameraNotice,
+    gestureNotice,
+    handleToggleCameraTrack,
+    handleCameraTrackError,
+    handleGestureDetected,
+  }
+}

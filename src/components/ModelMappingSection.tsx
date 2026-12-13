@@ -1,6 +1,10 @@
 import { Download, Loader2, Play, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ChangeEvent, ReactElement } from 'react'
+import {
+  HAND_GESTURE_LABELS,
+  type HandGestureKind,
+} from '@/core/gestureTypes'
 import { DEFAULT_MODEL_URL } from '@/core/modelDefaults'
 import { useAppStore } from '@/store/useAppStore'
 import type { InteractionConfig } from '@/store/useAppStore'
@@ -33,6 +37,12 @@ const MOTION_INTENTS: ReadonlyArray<string> = ['Happy', 'Sad', 'Thinking']
 const EXPRESSION_INTENTS: ReadonlyArray<string> = ['smile', 'happy', 'sad', 'angry', 'surprised', 'shy']
 
 type HintKind = 'info' | 'error'
+
+const GESTURE_ROWS: ReadonlyArray<{ kind: HandGestureKind; label: string }> = [
+  { kind: 'victory', label: 'Victory' },
+  { kind: 'thumbs_up', label: 'Thumbs Up' },
+  { kind: 'open_palm', label: 'Open Palm' },
+]
 
 interface HintState {
   kind: HintKind
@@ -203,6 +213,37 @@ export default function ModelMappingSection({
   const handleInteractionToggle = (): void => {
     const enabled = useAppStore.getState().model.enableInteraction
     updateModel({ enableInteraction: !enabled })
+  }
+
+  const handleRhythmToggle = (): void => {
+    updateModel({ rhythm: { ...model.rhythm, enabled: !model.rhythm.enabled } })
+  }
+
+  const handleRhythmBpmChange = (event: ChangeEvent<HTMLInputElement>): void => {
+    const next = Number(event.target.value)
+    if (!Number.isFinite(next)) {
+      return
+    }
+    updateModel({
+      rhythm: { ...model.rhythm, bpm: Math.min(180, Math.max(60, Math.round(next))) },
+    })
+  }
+
+  const handleRhythmMicToggle = (): void => {
+    updateModel({ rhythm: { ...model.rhythm, useMicrophone: !model.rhythm.useMicrophone } })
+  }
+
+  const handleGestureToggle = (): void => {
+    updateModel({ gestures: { ...model.gestures, enabled: !model.gestures.enabled } })
+  }
+
+  const handleGestureMotionChange = (kind: HandGestureKind, value: string): void => {
+    updateModel({
+      gestures: {
+        ...model.gestures,
+        motionMap: { ...model.gestures.motionMap, [kind]: value },
+      },
+    })
   }
 
   const handleInteractionMotionChange = (key: string, motion: string): void => {
@@ -587,6 +628,164 @@ export default function ModelMappingSection({
               </div>
             )
           })}
+        </div>
+      </div>
+
+      {/* ---------- 音乐律动（Sprint 8.4） ---------- */}
+      <div className="space-y-2.5 border-t border-white/50 pt-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className={LABEL_CLASS}>音乐律动</p>
+            <p className="mt-0.5 text-[10px] leading-relaxed text-ink-faint">
+              系统媒体播放时按 BPM 轻微摇摆身体与头部；失焦、休眠或停止播放会自动平滑归零。
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={model.rhythm.enabled}
+            aria-label="开启音乐律动"
+            onClick={handleRhythmToggle}
+            className={`relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition-colors ${
+              model.rhythm.enabled ? '' : 'bg-ink-faint/40'
+            }`}
+            style={model.rhythm.enabled ? { backgroundColor: themeColor } : undefined}
+          >
+            <span
+              className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                model.rhythm.enabled ? 'translate-x-[22px]' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div
+          className={
+            model.rhythm.enabled
+              ? 'space-y-2'
+              : 'pointer-events-none space-y-2 opacity-40 transition-opacity'
+          }
+        >
+          <div className="flex items-center justify-between">
+            <label htmlFor="settings-rhythm-bpm" className={LABEL_CLASS}>
+              节拍 BPM
+            </label>
+            <span className="font-mono text-[11px] text-ink-soft">{model.rhythm.bpm}</span>
+          </div>
+          <input
+            id="settings-rhythm-bpm"
+            type="range"
+            min={60}
+            max={180}
+            step={5}
+            value={model.rhythm.bpm}
+            disabled={!model.rhythm.enabled}
+            onChange={handleRhythmBpmChange}
+            className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-halo-200 accent-halo-600 disabled:cursor-not-allowed"
+          />
+
+          <label className="flex cursor-pointer items-start gap-2 text-[10px] leading-relaxed text-ink-soft">
+            <input
+              type="checkbox"
+              checked={model.rhythm.useMicrophone}
+              disabled={!model.rhythm.enabled}
+              onChange={handleRhythmMicToggle}
+              className="mt-0.5 h-3.5 w-3.5 cursor-pointer accent-halo-600 disabled:cursor-not-allowed"
+            />
+            <span>
+              使用麦克风环境音调制摇摆幅度
+              <span className="block text-ink-faint">
+                仅在播放且窗口聚焦时占用麦克风；语音识别进行中会自动让位。
+              </span>
+            </span>
+          </label>
+        </div>
+      </div>
+
+      {/* ---------- 摄像头手势映射（Sprint 8.4） ---------- */}
+      <div className="space-y-2.5 border-t border-white/50 pt-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className={LABEL_CLASS}>摄像头手势</p>
+            <p className="mt-0.5 text-[10px] leading-relaxed text-ink-faint">
+              摄像头开启时识别 Victory / Thumbs Up / Open Palm，触发对应动作；1.5 秒冷却防误触。
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={model.gestures.enabled}
+            aria-label="开启手势动作"
+            onClick={handleGestureToggle}
+            className={`relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition-colors ${
+              model.gestures.enabled ? '' : 'bg-ink-faint/40'
+            }`}
+            style={model.gestures.enabled ? { backgroundColor: themeColor } : undefined}
+          >
+            <span
+              className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                model.gestures.enabled ? 'translate-x-[22px]' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div
+          className={
+            model.gestures.enabled
+              ? 'space-y-1.5'
+              : 'pointer-events-none space-y-1.5 opacity-40 transition-opacity'
+          }
+        >
+          {GESTURE_ROWS.map((row) => {
+            const value = model.gestures.motionMap[row.kind] ?? ''
+            const known = motionGroups.some((group) => group.name === value)
+            const selectId = `settings-gesture-${row.kind}`
+            return (
+              <div key={row.kind} className="flex items-center gap-2">
+                <label
+                  htmlFor={selectId}
+                  className="w-20 shrink-0 truncate text-[11px] text-ink-soft"
+                  title={`${row.label}（${HAND_GESTURE_LABELS[row.kind]}）`}
+                >
+                  {row.label}
+                </label>
+                <select
+                  id={selectId}
+                  value={value}
+                  disabled={!model.gestures.enabled}
+                  onChange={(event: ChangeEvent<HTMLSelectElement>) => {
+                    handleGestureMotionChange(row.kind, event.target.value)
+                  }}
+                  className="min-w-0 flex-1 cursor-pointer rounded-lg border border-white/70 bg-white/70 px-2 py-1.5 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-white/80 disabled:cursor-not-allowed"
+                >
+                  <option value="">（不触发动作）</option>
+                  {motionGroups.map((group) => (
+                    <option key={group.name} value={group.name}>
+                      {group.name}（{String(group.count)} 个动作）
+                    </option>
+                  ))}
+                  {value.length > 0 && !known ? (
+                    <option value={value}>{value}（模型里不存在）</option>
+                  ) : null}
+                </select>
+                <button
+                  type="button"
+                  disabled={value.length === 0 || !model.gestures.enabled}
+                  title="用当前模型试播这个动作组"
+                  onClick={() => {
+                    void handleTestMotion(value)
+                  }}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/60 bg-white/70 text-ink-soft transition-colors hover:bg-white/95 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Play className="h-3 w-3" strokeWidth={2} />
+                </button>
+              </div>
+            )
+          })}
+          <p className="text-[10px] leading-relaxed text-ink-faint">
+            手势来自 MediaPipe GestureRecognizer；未检测到摄像头或模型缺失时仅禁用此功能，不影响视线追踪。
+          </p>
         </div>
       </div>
     </div>

@@ -5,6 +5,14 @@
   "directories": {
     "output": "release"
   },
+  "publish": [
+    {
+      "provider": "github",
+      "owner": "ass-fert",
+      "repo": "Aether-Butler",
+      "releaseType": "release"
+    }
+  ],
   "files": [
     "dist/**/*",
     "dist-electron/**/*",
@@ -26,7 +34,7 @@
     "target": [
       "nsis"
     ],
-    "artifactName": "${productName}-${version}-${arch}.${ext}",
+    "artifactName": "ai-butler-setup-${version}.${ext}",
     "requestedExecutionLevel": "asInvoker"
   },
   "nsis": {

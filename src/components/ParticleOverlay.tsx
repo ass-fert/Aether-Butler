@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { ReactElement } from 'react'
 import { useSleeping } from '@/core/sleepState'
+import { isRenderActive, useWindowFocused } from '@/core/windowFocus'
 import type { ParticleConfig, ParticleType } from '@/store/useAppStore'
 
 export interface ParticleOverlayProps {
@@ -45,7 +46,8 @@ interface Particle {
 
 interface ParticleRuntime {
   applyConfig: () => void
-  setSleeping: (sleeping: boolean) => void
+  /** paused = 系统休眠 或 窗口失焦；恢复时从当前粒子继续，不重新播种 */
+  setPaused: (paused: boolean) => void
 }
 
 function randomBetween(min: number, max: number): number {
@@ -159,7 +161,7 @@ function createParticle(type: ParticleType, width: number, height: number): Part
  *    **不会因为拖动 slider 而销毁/重建画布**；
  * 2. 数量变化只增减粒子数组，类型变化才重新播种；
  * 3. 速度不写进粒子本身，而是每帧乘速度倍率，滑杆调整立即生效；
- * 4. 系统休眠时只停 rAF，唤醒后原粒子继续；
+ * 4. 系统休眠或窗口失焦时只停 rAF，恢复后原粒子继续；
  * 5. 卸载时 cancelAnimationFrame + 断开 ResizeObserver + 清空画布。
  */
 export default function ParticleOverlay({ config }: ParticleOverlayProps): ReactElement {
@@ -168,8 +170,7 @@ export default function ParticleOverlay({ config }: ParticleOverlayProps): React
   configRef.current = config
 
   const sleeping = useSleeping()
-  const sleepingRef = useRef<boolean>(sleeping)
-  sleepingRef.current = sleeping
+  const focused = useWindowFocused()
 
   const runtimeRef = useRef<ParticleRuntime | null>(null)
 
@@ -193,6 +194,11 @@ export default function ParticleOverlay({ config }: ParticleOverlayProps): React
     let frameId: number | null = null
     let lastTimestamp = 0
     let destroyed = false
+    /**
+     * 暂停状态（Sprint 8.2）：系统休眠或窗口失焦都视为暂停。
+     * 放在运行时内部而不是每帧去读 store，避免 rAF 回调里做订阅/状态判断。
+     */
+    let paused = !isRenderActive()
 
     const seed = (type: ParticleType, count: number): void => {
       activeType = type
@@ -382,7 +388,7 @@ export default function ParticleOverlay({ config }: ParticleOverlayProps): React
     }
 
     const start = (): void => {
-      if (destroyed || frameId !== null || sleepingRef.current) {
+      if (destroyed || frameId !== null || paused) {
         return
       }
       const configNow = configRef.current
@@ -402,15 +408,18 @@ export default function ParticleOverlay({ config }: ParticleOverlayProps): React
       const count = clampCount(configNow.count)
       applyCount(configNow.type, count)
 
-      if (configNow.type === 'none' || count === 0 || sleepingRef.current) {
+      if (configNow.type === 'none' || count === 0 || paused) {
         stop()
         return
       }
       start()
     }
 
-    const setSleeping = (next: boolean): void => {
-      sleepingRef.current = next
+    const setPaused = (next: boolean): void => {
+      if (paused === next) {
+        return
+      }
+      paused = next
       if (next) {
         stop()
       } else {
@@ -439,7 +448,7 @@ export default function ParticleOverlay({ config }: ParticleOverlayProps): React
       )
     }
 
-    runtimeRef.current = { applyConfig, setSleeping }
+    runtimeRef.current = { applyConfig, setPaused }
     applyConfig()
 
     return () => {
@@ -457,11 +466,13 @@ export default function ParticleOverlay({ config }: ParticleOverlayProps): React
     runtimeRef.current?.applyConfig()
   }, [config])
 
-  // 休眠/唤醒：只停/启 rAF
+  /**
+   * 休眠 / 失焦 / 唤醒 / 重新聚焦：统一换算成 paused 后再交给运行时。
+   * 优先级由这里显式表达：sleeping 为 true 时，即使 focused 也保持暂停。
+   */
   useEffect(() => {
-    sleepingRef.current = sleeping
-    runtimeRef.current?.setSleeping(sleeping)
-  }, [sleeping])
+    runtimeRef.current?.setPaused(sleeping || !focused)
+  }, [sleeping, focused])
 
   return (
     <canvas

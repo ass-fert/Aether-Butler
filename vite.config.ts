@@ -3,6 +3,7 @@ import { builtinModules } from 'node:module'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import electron from 'vite-plugin-electron/simple'
+import wasm from 'vite-plugin-wasm'
 
 /**
  * 主进程 / 预加载脚本中必须保持 external 的原生模块。
@@ -13,6 +14,10 @@ import electron from 'vite-plugin-electron/simple'
  * （dist/process/host.js）与 prebuilds 里的 .node/.dll，一旦被 rollup 内联，
  * 这些相对路径全部失效。保持 external 后，运行时 require 到的就是
  * node_modules 下的真实文件，打包时再由 electron-builder 的 asarUnpack 解出来。
+ *
+ * Sprint 8.1 追加 electron-log / electron-updater：
+ * 两者都是 CJS 且带运行时动态 require（electron-updater 还要读 userData 下的
+ * app-update.yml），被内联进 bundle 后要么路径失效，要么体积暴涨。
  */
 const MAIN_EXTERNALS: (string | RegExp)[] = [
   'electron',
@@ -22,6 +27,12 @@ const MAIN_EXTERNALS: (string | RegExp)[] = [
   'mqtt',
   'nodemailer',
   'node-schedule',
+  'electron-log',
+  'electron-log/main',
+  'electron-updater',
+  'express',
+  'ws',
+  'qrcode',
   /^@runanywhere\//,
 ]
 
@@ -33,11 +44,22 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
+  /**
+   * transformers.js 内含大量动态 import 与 wasm 加载逻辑，
+   * 交给 esbuild 预打包容易把 fs/path 的浏览器垫片处理错；
+   * 直接排除，让 Vite 按源码 ESM 处理。
+   */
+  optimizeDeps: {
+    exclude: ['@xenova/transformers'],
+  },
   server: {
     port: 5173,
     strictPort: true,
   },
   build: {
+    // voy-search 的 wasm 胶水代码用顶层 await 实例化 WebAssembly；
+    // Electron 45 的 Chromium 156 原生支持 ES2022，不需要再降级转译
+    target: 'es2022',
     rollupOptions: {
       output: {
         /**
@@ -65,6 +87,9 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    // voy-search 的 wasm-pack 产物用 `import * as wasm from './x.wasm'`，
+    // 原生 Vite 只会把它当 URL；这个插件把它转成真正的 WebAssembly 模块。
+    wasm(),
     electron({
       main: {
         entry: 'electron/main.ts',
@@ -106,4 +131,12 @@ export default defineConfig({
       },
     }),
   ],
+  /**
+   * 向量化 Worker 必须用 ES 格式：
+   * 它要 import wasm 模块与共享 chunk，IIFE 格式不支持代码分割。
+   */
+  worker: {
+    format: 'es',
+    plugins: () => [wasm()],
+  },
 })

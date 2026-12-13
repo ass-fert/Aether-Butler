@@ -19,6 +19,8 @@ yarn-error.log*
 !.env.example
 
 # ---- models & binaries (never in git: size + licensing) ----
+# ONNX Runtime wasm（构建时由 scripts/copy-ort-wasm.cjs 从 node_modules 复制）
+public/ort/
 # Live2D character models: demo/imported assets are NOT redistributable
 public/models/
 dist/models/

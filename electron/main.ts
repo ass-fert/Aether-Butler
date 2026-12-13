@@ -4,6 +4,11 @@ import { MQTT_STATUS_CHANNEL, type MqttStatus } from '../shared/ipc'
 import { APP_ORIGIN, registerAppProtocol, registerAppScheme } from './appProtocol'
 import { closeDatabase, initDatabase } from './db'
 import { registerIpcHandlers } from './ipc'
+import { disposeHeartbeat, initHeartbeat } from './heartbeat'
+import { initLogger } from './logger'
+import { disposeMediaSession, initMediaSession } from './mediaSession'
+import { initPlugins } from './plugins'
+import { disposeLanRemote } from './lanRemote'
 import { initSmtpFromDisk } from './mailer'
 import { decodeMediaUrlPath, isMediaAllowed, loadMediaAllowlist } from './media'
 import {
@@ -12,6 +17,7 @@ import {
   initMqttFromDisk,
   onMqttStatusChange,
 } from './mqttService'
+import { disposeAutoUpdater, initAutoUpdater } from './updater'
 import {
   attachVoiceRuntime,
   disposeVoiceRuntime,
@@ -24,6 +30,12 @@ import {
  * rollup 会把它改写成 require 形式，__dirname 才是可靠来源。
  */
 const DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
+
+/**
+ * 日志必须最先初始化：下面任何一行（包括 registerAppScheme）在坏环境下都可能抛错，
+ * 没有日志就只能给用户一个「双击没反应」的黑盒。
+ */
+initLogger()
 
 /**
  * 必须在 ready 之前注册 privileged scheme。
@@ -106,11 +118,20 @@ function createMainWindow(): BrowserWindow {
     console.error(`[main] 页面加载失败 (${errorCode}): ${errorDescription} @ ${validatedURL}`)
   })
 
+  // 渲染进程整体崩溃（GPU 驱动、原生模块越界等）不属于 React ErrorBoundary 的管辖范围，
+  // 这里至少把 reason 写进日志，用户反馈「白屏」时才有据可查
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.error('[main] 渲染进程异常退出:', details.reason, 'exitCode=', details.exitCode)
+  })
+
   // 禁止应用内任何形式的跳转与弹出新窗口（防止被 AI 返回的内容或第三方页面劫持）
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event, url) => {
     const isDevServer = DEV_SERVER_URL !== undefined && url.startsWith(DEV_SERVER_URL)
-    if (!isDevServer) {
+    // 允许同源导航：ErrorBoundary 的「重载页面」用的是 location.reload()，
+    // 生产环境是 app://local/index.html，全部拦掉会让恢复按钮失效。
+    const isSelfOrigin = url === APP_ORIGIN || url.startsWith(`${APP_ORIGIN}/`)
+    if (!isDevServer && !isSelfOrigin) {
       event.preventDefault()
     }
   })
@@ -241,6 +262,19 @@ async function bootstrap(): Promise<void> {
   mainWindow = createMainWindow()
   startIdleWatch()
 
+  // 自动更新：IPC 已在 registerIpcHandlers 里注册，这里开启后台检查与事件监听。
+  // 开发模式内部会跳过联网检查，只保留「关于」面板里的可读提示。
+  initAutoUpdater()
+
+  // 主动心跳：每分钟检查闲置/固定时间点；天气突变由渲染进程上报后即时判定。
+  initHeartbeat()
+
+  // Windows 系统媒体感知：常驻 PowerShell / WinRT 每秒轮询；非 Windows 自动降级。
+  initMediaSession()
+
+  // 用户插件：后台扫描 userData/plugins，失败不影响主流程
+  initPlugins()
+
   // 有历史配置就静默连接，失败只打日志、不打扰用户
   initMqttFromDisk()
 
@@ -267,6 +301,14 @@ app.on('window-all-closed', () => {
 // 用户从任务栏/托盘退出、或 app.quit() 被调用时的兜底清理
 app.on('before-quit', () => {
   stopIdleWatch()
+  // 清掉更新定时器：否则退出流程里可能再发起一次 checkForUpdates
+  disposeAutoUpdater()
+  // 清掉主动心跳定时器：关闭应用后不允许再有任何触发源
+  disposeHeartbeat()
+  // 杀掉媒体轮询子进程：不能留下孤儿 PowerShell
+  disposeMediaSession()
+  // 关闭局域网 HTTP/WS 服务器：释放端口与手机连接
+  disposeLanRemote()
   // 杀掉语音 utility 宿主：否则子进程会比主窗口活得久
   disposeVoiceRuntime()
   // 优雅断开 MQTT：force=true 不等未确认报文，避免退出流程被网络卡住

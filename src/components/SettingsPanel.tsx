@@ -1,7 +1,21 @@
-import { Eye, EyeOff, Image as ImageIcon, Loader2, RotateCcw, ShieldCheck, X } from 'lucide-react'
+import {
+  Camera,
+  Eye,
+  EyeOff,
+  Image as ImageIcon,
+  Loader2,
+  MousePointer2,
+  RotateCcw,
+  ShieldCheck,
+  X,
+} from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { useEffect, useState } from 'react'
 import type { ChangeEvent, ReactElement, ReactNode } from 'react'
+import AboutSection from '@/components/AboutSection'
+import CharacterSection from '@/components/CharacterSection'
+import LanRemoteSection from '@/components/LanRemoteSection'
+import PluginSection from '@/components/PluginSection'
 import ServicesSection from '@/components/ServicesSection'
 import ModelMappingSection from '@/components/ModelMappingSection'
 import EnvironmentSection from '@/components/EnvironmentSection'
@@ -12,6 +26,7 @@ import type {
   BackgroundType,
   ParticleLayer,
   ParticleType,
+  RenderMode,
 } from '@/store/useAppStore'
 
 export interface SettingsPanelProps {
@@ -19,7 +34,16 @@ export interface SettingsPanelProps {
   onClose: () => void
 }
 
-type SettingsTab = 'ai' | 'visual' | 'environment' | 'voice' | 'services'
+type SettingsTab =
+  | 'ai'
+  | 'visual'
+  | 'environment'
+  | 'voice'
+  | 'services'
+  | 'characters'
+  | 'lan'
+  | 'plugins'
+  | 'about'
 
 const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'ai', label: 'AI 引擎' },
@@ -27,6 +51,10 @@ const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
   { id: 'environment', label: '环境感知' },
   { id: 'voice', label: '语音识别' },
   { id: 'services', label: '外部服务' },
+  { id: 'characters', label: '角色管理' },
+  { id: 'lan', label: '手机遥控' },
+  { id: 'plugins', label: '插件' },
+  { id: 'about', label: '关于' },
 ]
 
 /** 表单标签的统一排版：小号、字距拉宽、淡墨色 */
@@ -67,6 +95,57 @@ function Field({ label, htmlFor, hint, children }: FieldProps): ReactElement {
   )
 }
 
+interface ToggleSwitchProps {
+  id: string
+  label: string
+  checked: boolean
+  disabled?: boolean
+  /** 打开时的底色；通常传主题色 */
+  accentColor: string
+  onChange: (next: boolean) => void
+}
+
+/**
+ * 无障碍开关。
+ * 用 button + role="switch" 而不是 checkbox：既能拿到完整的键盘语义，
+ * 又不需要额外包 label，样式可以在暗色/毛玻璃背景下保持一致。
+ */
+function ToggleSwitch({
+  id,
+  label,
+  checked,
+  disabled = false,
+  accentColor,
+  onChange,
+}: ToggleSwitchProps): ReactElement {
+  return (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => {
+        onChange(!checked)
+      }}
+      className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/90 ${
+        checked
+          ? 'border-transparent shadow-card'
+          : 'border-white/80 bg-ink-faint/30 hover:bg-ink-faint/40'
+      } ${disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'}`}
+      style={checked ? { backgroundColor: accentColor } : undefined}
+    >
+      <span
+        aria-hidden
+        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 ${
+          checked ? 'translate-x-[22px]' : 'translate-x-0.5'
+        }`}
+      />
+    </button>
+  )
+}
+
 /**
  * 设置面板（5.2 AI 引擎 / 5.3 视觉与模型 / 6.1 MQTT / 6.2 SMTP / 9 模型库）。
  *
@@ -77,6 +156,12 @@ function Field({ label, htmlFor, hint, children }: FieldProps): ReactElement {
 export default function SettingsPanel({ open, onClose }: SettingsPanelProps): ReactElement {
   const ai = useAppStore((state) => state.ai)
   const layout = useAppStore((state) => state.layout)
+  const cameraTrack = useAppStore((state) => state.model.cameraTrack)
+  const mouseTrack = useAppStore((state) => state.model.mouseTrack)
+  const renderMode = useAppStore((state) => state.model.renderMode)
+  const model3DPath = useAppStore((state) => state.model.model3DPath)
+  const model3DAnimPath = useAppStore((state) => state.model.model3DAnimPath)
+  const updateModel = useAppStore((state) => state.updateModel)
   const setWeatherSuggestion = useAppStore((state) => state.setWeatherSuggestion)
   const particle = layout.particle
 
@@ -85,6 +170,20 @@ export default function SettingsPanel({ open, onClose }: SettingsPanelProps): Re
   /** 选择本地背景时的提示（成功/失败），不弹全局 Toast，就地显示更贴近操作 */
   const [backgroundHint, setBackgroundHint] = useState<string>('')
   const [pickingMedia, setPickingMedia] = useState<boolean>(false)
+  /**
+   * 3D 路径草稿：输入过程中不写 store，避免每敲一个字符就重新加载模型。
+   * Enter 或失焦时才提交。
+   */
+  const [model3DPathDraft, setModel3DPathDraft] = useState<string>(model3DPath)
+  const [model3DAnimPathDraft, setModel3DAnimPathDraft] = useState<string>(model3DAnimPath)
+
+  useEffect(() => {
+    setModel3DPathDraft(model3DPath)
+  }, [model3DPath])
+
+  useEffect(() => {
+    setModel3DAnimPathDraft(model3DAnimPath)
+  }, [model3DAnimPath])
 
   // Esc 关闭
   useEffect(() => {
@@ -290,7 +389,7 @@ export default function SettingsPanel({ open, onClose }: SettingsPanelProps): Re
             </header>
 
             {/* Tab 切换 */}
-            <div className="flex shrink-0 gap-1 border-b border-white/40 px-5 py-2">
+            <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-white/40 px-5 py-2">
               {TABS.map((item) => {
                 const active = tab === item.id
                 return (
@@ -302,7 +401,7 @@ export default function SettingsPanel({ open, onClose }: SettingsPanelProps): Re
                     onClick={() => {
                       setTab(item.id)
                     }}
-                    className={`rounded-lg px-3 py-1.5 text-[11px] font-medium tracking-wider transition-colors ${
+                    className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11px] font-medium tracking-wider transition-colors ${
                       active ? 'text-white shadow-card' : 'text-ink-soft hover:bg-white/60'
                     }`}
                     style={active ? { backgroundColor: safeThemeColor } : undefined}
@@ -438,6 +537,146 @@ export default function SettingsPanel({ open, onClose }: SettingsPanelProps): Re
 
               {tab === 'visual' ? (
                 <>
+                  {/* ---------- 渲染引擎：Live2D / 3D 二选一 ---------- */}
+                  <div className="space-y-2.5 rounded-2xl border border-white/60 bg-white/40 p-3.5">
+                    <div>
+                      <p className={LABEL_CLASS}>渲染引擎</p>
+                      <p className="mt-1 text-[10px] leading-relaxed text-ink-faint">
+                        2D 与 3D 画布互斥挂载，切换后立即生效；同一时间只运行一套渲染循环。
+                      </p>
+                    </div>
+
+                    <div role="radiogroup" aria-label="渲染引擎" className="grid grid-cols-2 gap-2">
+                      {(
+                        [
+                          { value: 'live2d', label: 'Live2D 模式', hint: '2D 模型' },
+                          { value: '3d', label: '3D (VRM) 模式', hint: 'VRM / glTF' },
+                        ] as ReadonlyArray<{ value: RenderMode; label: string; hint: string }>
+                      ).map((option) => {
+                        const selected = renderMode === option.value
+                        return (
+                          <label
+                            key={option.value}
+                            className={`flex cursor-pointer flex-col gap-0.5 rounded-xl border px-3 py-2 transition-colors ${
+                              selected
+                                ? 'text-ink shadow-card'
+                                : 'border-white/70 bg-white/55 text-ink-soft hover:bg-white/80'
+                            }`}
+                            style={
+                              selected
+                                ? {
+                                    borderColor: safeThemeColor,
+                                    backgroundColor: `${safeThemeColor}14`,
+                                  }
+                                : undefined
+                            }
+                          >
+                            <span className="flex items-center gap-1.5 text-xs font-medium">
+                              <input
+                                type="radio"
+                                name="settings-render-mode"
+                                value={option.value}
+                                checked={selected}
+                                onChange={() => {
+                                  updateModel({ renderMode: option.value })
+                                }}
+                                className="h-3.5 w-3.5 shrink-0 cursor-pointer"
+                                style={{ accentColor: safeThemeColor }}
+                              />
+                              {option.label}
+                            </span>
+                            <span className="pl-5 text-[10px] text-ink-faint">{option.hint}</span>
+                          </label>
+                        )
+                      })}
+                    </div>
+
+                    {renderMode === '3d' ? (
+                      <>
+                        <Field
+                          label="3D 模型路径"
+                          htmlFor="settings-model3d-path"
+                          hint="默认 /models3d/avatar.vrm；也可以填 app:// 或 http(s) 直链。输入后按 Enter 或失焦生效；路径错误时 3D 画布会显示红色提示，不会白屏。"
+                        >
+                          <input
+                            id="settings-model3d-path"
+                            type="text"
+                            value={model3DPathDraft}
+                            onChange={(event) => {
+                              setModel3DPathDraft(event.target.value)
+                            }}
+                            onBlur={() => {
+                              const next = model3DPathDraft.trim()
+                              if (next !== model3DPath) {
+                                updateModel({ model3DPath: next })
+                              }
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault()
+                                event.currentTarget.blur()
+                              }
+                            }}
+                            placeholder="/models3d/avatar.vrm"
+                            spellCheck={false}
+                            className={`${INPUT_CLASS} font-mono text-xs`}
+                          />
+                        </Field>
+
+                        <Field
+                          label="3D 动作路径 (FBX)"
+                          htmlFor="settings-model3d-anim-path"
+                          hint="Idle 为程序化呼吸动作；这里配置 Happy / TapHead 使用的 Mixamo FBX。默认的 Left Block 是战斗动作，播放时会看到格挡/跳跃姿态。输入后按 Enter 或失焦生效。"
+                        >
+                          <input
+                            id="settings-model3d-anim-path"
+                            type="text"
+                            value={model3DAnimPathDraft}
+                            onChange={(event) => {
+                              setModel3DAnimPathDraft(event.target.value)
+                            }}
+                            onBlur={() => {
+                              const next = model3DAnimPathDraft.trim()
+                              if (next !== model3DAnimPath) {
+                                updateModel({ model3DAnimPath: next })
+                              }
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault()
+                                event.currentTarget.blur()
+                              }
+                            }}
+                            placeholder="/models3d/anims/left-block.fbx"
+                            spellCheck={false}
+                            className={`${INPUT_CLASS} font-mono text-xs`}
+                          />
+                        </Field>
+
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void window.play3DMotion?.('Idle')
+                            }}
+                            className="flex-1 rounded-lg border border-white/70 bg-white/70 px-2 py-1.5 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white/90"
+                          >
+                            测试待机 Idle
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void window.play3DMotion?.('Happy')
+                            }}
+                            className="flex-1 rounded-lg border border-white/70 bg-white/70 px-2 py-1.5 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white/90"
+                          >
+                            测试动作 Happy
+                          </button>
+                        </div>
+                      </>
+                    ) : null}
+                  </div>
+
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
                       <label htmlFor="settings-ratio" className={LABEL_CLASS}>
@@ -478,6 +717,114 @@ export default function SettingsPanel({ open, onClose }: SettingsPanelProps): Re
                       <span className="font-mono text-xs text-ink-soft">{safeThemeColor}</span>
                     </div>
                   </Field>
+
+                  {/* ---------- 视线追踪：摄像头 / 鼠标独立控制 ---------- */}
+                  <div className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
+                    <div>
+                      <p className={LABEL_CLASS}>视线追踪</p>
+                      <p className="mt-1 text-[10px] leading-relaxed text-ink-faint">
+                        摄像头优先级最高：开启后由摄像头接管视线，鼠标跟随自动暂停；关闭摄像头后按鼠标开关恢复。
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 rounded-xl bg-white/55 px-3 py-2.5">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <Camera
+                            className="h-3.5 w-3.5 shrink-0"
+                            style={{ color: cameraTrack ? safeThemeColor : undefined }}
+                            strokeWidth={2}
+                          />
+                          <span className="truncate text-xs font-medium text-ink">
+                            摄像头视线追踪
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 text-[10px] text-ink-soft">
+                          <span
+                            aria-hidden
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              cameraTrack ? 'animate-pulse bg-emerald-500' : 'bg-ink-faint'
+                            }`}
+                          />
+                          <span className="truncate">
+                            {cameraTrack
+                              ? '正在追踪您的视线…'
+                              : mouseTrack
+                                ? '使用鼠标跟随'
+                                : '视线保持正前方'}
+                          </span>
+                        </div>
+                      </div>
+                      <ToggleSwitch
+                        id="settings-camera-track"
+                        label="开启摄像头视线追踪"
+                        checked={cameraTrack}
+                        accentColor={safeThemeColor}
+                        onChange={(next) => {
+                          updateModel({ cameraTrack: next })
+                        }}
+                      />
+                    </div>
+
+                    <div
+                      className={`flex items-center justify-between gap-3 rounded-xl bg-white/55 px-3 py-2.5 ${
+                        cameraTrack ? 'opacity-60' : ''
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <MousePointer2
+                            className="h-3.5 w-3.5 shrink-0"
+                            style={{ color: !cameraTrack && mouseTrack ? safeThemeColor : undefined }}
+                            strokeWidth={2}
+                          />
+                          <span className="truncate text-xs font-medium text-ink">
+                            鼠标视线跟随
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 text-[10px] text-ink-soft">
+                          <span
+                            aria-hidden
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              cameraTrack
+                                ? 'bg-ink-faint'
+                                : mouseTrack
+                                  ? 'bg-emerald-500'
+                                  : 'bg-ink-faint'
+                            }`}
+                          />
+                          <span className="truncate">
+                            {cameraTrack
+                              ? '已被摄像头追踪接管'
+                              : mouseTrack
+                                ? '鼠标移动时视线跟随'
+                                : '视线保持静止'}
+                          </span>
+                        </div>
+                      </div>
+                      <ToggleSwitch
+                        id="settings-mouse-track"
+                        label="鼠标视线跟随"
+                        checked={mouseTrack}
+                        disabled={cameraTrack}
+                        accentColor={safeThemeColor}
+                        onChange={(next) => {
+                          updateModel({ mouseTrack: next })
+                        }}
+                      />
+                    </div>
+
+                    {cameraTrack ? (
+                      <p className="rounded-lg bg-emerald-50/80 px-3 py-2 text-[10px] leading-relaxed text-emerald-700">
+                        摄像头已接管视线：鼠标跟随开关暂时禁用，避免两套坐标同时驱动模型。
+                      </p>
+                    ) : null}
+
+                    <p className="text-[10px] leading-relaxed text-ink-faint">
+                      首次开启会申请摄像头权限；拒绝授权、未检测到摄像头或 MediaPipe
+                      模型加载失败时，开关会自动关闭并提示。画面只在本机内存中处理，不会上传；关闭后会立即停止视频流与检测循环，释放摄像头与 GPU。
+                    </p>
+                  </div>
 
                   <ModelMappingSection themeColor={safeThemeColor} active={open && tab === 'visual'} />
 
@@ -667,6 +1014,25 @@ export default function SettingsPanel({ open, onClose }: SettingsPanelProps): Re
 
               {tab === 'services' ? (
                 <ServicesSection themeColor={safeThemeColor} active={open && tab === 'services'} />
+              ) : null}
+
+              {tab === 'characters' ? (
+                <CharacterSection
+                  themeColor={safeThemeColor}
+                  active={open && tab === 'characters'}
+                />
+              ) : null}
+
+              {tab === 'plugins' ? (
+                <PluginSection themeColor={safeThemeColor} active={open && tab === 'plugins'} />
+              ) : null}
+
+              {tab === 'lan' ? (
+                <LanRemoteSection themeColor={safeThemeColor} active={open && tab === 'lan'} />
+              ) : null}
+
+              {tab === 'about' ? (
+                <AboutSection themeColor={safeThemeColor} active={open && tab === 'about'} />
               ) : null}
             </div>
 

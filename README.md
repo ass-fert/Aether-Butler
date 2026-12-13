@@ -6,7 +6,9 @@
 
 一个常驻桌面的本地优先 AI 管家：会看着你、听得懂你说话、连天气和账单都替你操心。
 
-[![CI](https://github.com/your-github-username/Aether-Butler/actions/workflows/ci.yml/badge.svg)](https://github.com/your-github-username/Aether-Butler/actions/workflows/ci.yml)
+[![v1.0.0](https://img.shields.io/badge/release-v1.0.0-7c3aed?style=for-the-badge&logo=rocket&logoColor=white)](https://github.com/ass-fert/Aether-Butler/releases/tag/v1.0.0)
+[![Release Notes](https://img.shields.io/badge/RELEASE_NOTES-v1.0.0-0ea5e9?style=for-the-badge&logo=github&logoColor=white)](Release_Notes.md)
+[![CI](https://github.com/ass-fert/Aether-Butler/actions/workflows/ci.yml/badge.svg)](https://github.com/ass-fert/Aether-Butler/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white)]()
 [![Electron](https://img.shields.io/badge/Electron-45.7-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
@@ -55,6 +57,11 @@
 - 🌦️ **Environment awareness** — weather is fetched in the main process, mapped to four particle systems (sakura / stardust / rain / snow) and injected into the system prompt. Manual overrides are never silently overwritten: you get a toast asking first.
 - 🔌 **Hands: MQTT & SMTP** — the AI can publish MQTT commands to real hardware and send HTML email briefings. Credentials live in the main process only, encrypted with Windows DPAPI via `safeStorage`.
 - 📊 **Bookkeeping with charts** — "log 20 yuan for lunch" writes into a local SQLite (WAL) ledger and re-renders a Recharts breakdown; a full local action router turns AI JSON into side effects.
+- 🧠 **Local RAG memory** — conversations and notes are embedded on-device with `@xenova/transformers` in a Worker + `voy-search`; the top matching memories are injected into the prompt, so she remembers your projects without sending your history to a vector cloud.
+- 🎭 **Multi-character profiles** — each character owns its Live2D model, avatar, system prompt, and TTS voice. Switch from the title bar and the stage, prompt, and voice follow in one click.
+- 🧩 **Trusted local plugins** — drop a `.js` / `.cjs` into `userData/plugins` to hook `onUserInput`, `onAIResponse`, and `onActionTriggered`. Plugins run in a restricted `vm` context with `fetch`, logging, and an `emit()` event bus — no `require`, no `process`.
+- 📱 **LAN phone companion** — turn on the local server and scan the QR code. Your phone becomes a chat input, media remote, and motion panel; the same 6-digit token guards the WebSocket upgrade with a hard 403.
+- 🎛️ **System-aware body** — Windows SMTC media controls, BPM / microphone-driven rhythm, MediaPipe hand gestures, camera gaze, and a proactive heartbeat that lets her start the conversation when you've been quiet.
 
 <details>
 <summary>🇨🇳 中文说明</summary>
@@ -64,6 +71,11 @@
 - 🌦️ **环境感知**：主进程抓天气 → 映射四类粒子 + 注入 Prompt；手动锁定粒子时只弹建议，不静默覆盖。
 - 🔌 **能动手**：AI 可下发 MQTT 指令控制真实设备、发送 HTML 邮件；凭据只存在于主进程并用 DPAPI 加密。
 - 📊 **记账可视化**：一句「记一笔 20 块饭钱」写进本地 SQLite（WAL），图表实时刷新；AI 输出的 JSON 由本地 action router 派发成副作用。
+- 🧠 **本地 RAG 记忆**：对话与笔记用 `@xenova/transformers` 在 Worker 里本地向量化，`voy-search` 检索 top-3 注入 Prompt；不上传聊天记录，也能记住你的项目。
+- 🎭 **多角色**：每个角色独立拥有 Live2D 模型、头像、人设与 TTS 音色；标题栏一键切换，舞台、Prompt、音色同步更新。
+- 🧩 **本地插件**：把 `.js` / `.cjs` 放进 `userData/plugins`，即可挂 `onUserInput` / `onAIResponse` / `onActionTriggered`；插件在受限 `vm` 上下文里运行，只有 `fetch`、日志与 `emit()`，没有 `require` / `process`。
+- 📱 **手机遥控**：打开局域网服务器扫码即可把手机变成聊天输入、媒体遥控和动作面板；6 位 Token 校验 WebSocket 握手，错误直接 403。
+- 🎛️ **系统感知身体**：Windows SMTC 媒体控制、麦克风 BPM 律动、MediaPipe 手势、摄像头视线跟随，以及在你安静太久时主动开口的心跳问候。
 
 </details>
 
@@ -75,6 +87,27 @@
 | 🧩 **Frozen JSON protocol** | The model must answer `{text, motion, expression, action}`; the client sanitizes Markdown, balances brackets, repairs trailing commas, and degrades to plain text instead of crashing. |
 | 💾 **Untrusted persistence** | Zustand `persist` re-validates every field on rehydrate, with a versioned migration — a hand-edited `localStorage` can never white-screen the app. |
 | 🌙 **Idle-aware** | `powerMonitor` puts the renderer, audio, TTS and particles to sleep after 5 minutes of no input. |
+| 🧵 **Hooks, not a god component** | v1.0.0 split the old 1,400-line `App.tsx` into `useChatPipeline`, `useSystemIntegration`, and `useMediaPlayback`; UI layout and business logic no longer share a closure. |
+| 📱 **LAN is opt-in** | The Express + `ws` server binds only when you flip the switch, falls back from 8080 to 8089 on conflict, validates the 6-digit token before the WebSocket handshake, and closes HTTP/WS on quit. |
+| 🧩 **Plugin boundary** | Plugins get a `vm` context with `codeGeneration` disabled and no Node globals. The sandbox is not a hard security boundary — install only scripts you trust. |
+| 🧪 **Release gate** | `npm run typecheck` + `npm run build` run on every release; `npm run pack` verifies the asar layout and native modules before tagging. |
+
+### v1.0.0 architecture · 重构后的前端分层
+
+```
+src/
+├── App.tsx                     # 纯 UI 壳：布局、懒加载、Toast 拼装
+├── hooks/
+│   ├── useChatPipeline.ts      # messages / isGenerating / 流式解析 / TTS / 插件 / RAG / 记忆
+│   ├── useSystemIntegration.ts # sleep / wake / heartbeat / LAN / 摄像头 / 手势 / 焦点
+│   └── useMediaPlayback.ts     # SMTC 媒体订阅 + 播放控制
+├── core/                       # 无 UI 的领域模块（AI / 语音 / 记忆 / 动作 / TTS）
+├── components/                 # 展示组件
+└── store/                      # Zustand 持久化与迁移
+```
+
+`App.tsx` 从约 1,480 行降到约 470 行。对话、系统、媒体三条链路各自持有自己的
+ref / effect / cleanup，App 只读 Hook 的返回值并把它们交给组件。
 
 ## 🚀 Quick Start · 快速开始
 
@@ -82,7 +115,7 @@
 (Visual Studio 2022 Build Tools only if `better-sqlite3` has no prebuilt for your Node ABI.)
 
 ```bash
-git clone https://github.com/your-github-username/Aether-Butler.git
+git clone https://github.com/ass-fert/Aether-Butler.git
 cd Aether-Butler
 npm install
 
@@ -213,7 +246,17 @@ report `5 model files (whisper)` → press the mic button.
 - [ ] **i18n** — extract UI strings, ship `zh-CN` and `en`.
 - [ ] **Linux / macOS packaging** — the code is already cross-platform-ish; the installers are not.
 - [ ] **Tests** — Vitest for `actionRouter`, store `merge`, VAD, and the archive sanitizer.
-- [ ] **Action plugin API** — let third parties register `action` handlers without forking.
+- [x] **Action plugin API** — shipped in v1.0.0 as the `onUserInput` / `onAIResponse` / `onActionTriggered` plugin system.
+- [ ] **Plugin marketplace** — a signed catalog with versions, permissions, and one-click install.
+- [ ] **Phone → PC attachments** — send photos / files from the LAN companion into the chat.
+
+## 📦 v1.0.0 Release
+
+- **Release notes:** [Release_Notes.md](Release_Notes.md)
+- **Installer (local build):** `release/ai-butler-setup-1.0.0.exe`
+- **Full changelog from v0:** Live2D → dual-engine voice → local RAG → plugin system →
+  multi-character → LAN phone companion → Hooks refactor.
+- **Release gate:** `npm run typecheck && npm run build && npm run pack`
 
 ## 🤝 Contributing
 

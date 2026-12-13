@@ -73,6 +73,23 @@ export function applyWeatherResult(result: WeatherResult): void {
     updatedAt: result.fetchedAt,
   })
 
+  /**
+   * 把真实天气同步给主进程（Sprint 8.3 天气突变心跳）。
+   * 只上报 success=true 的结果：主进程用「上一次真实天气」做突变判断，
+   * 若把兜底晴天也报过去，一次网络抖动就会被误判成「雨→晴」。
+   */
+  if (result.success && typeof window !== 'undefined') {
+    const bridge = window.electronAPI
+    if (bridge !== undefined) {
+      void bridge.reportWeather(result).catch((error: unknown) => {
+        console.warn(
+          '[weather] 上报天气给主动心跳失败:',
+          error instanceof Error ? error.message : String(error),
+        )
+      })
+    }
+  }
+
   if (!changed && hasRealWeather) {
     return
   }

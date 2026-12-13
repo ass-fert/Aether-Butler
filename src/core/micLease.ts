@@ -1,5 +1,8 @@
 import type { SttEngineKind } from './voice.types'
 
+/** 麦克风持有者：语音识别两个引擎 + 音乐律动的环境音分析 */
+export type MicOwner = SttEngineKind | 'rhythm'
+
 /**
  * 麦克风所有权仲裁（Sprint 14）。
  *
@@ -17,7 +20,7 @@ import type { SttEngineKind } from './voice.types'
  */
 
 interface MicHolder {
-  owner: SttEngineKind
+  owner: MicOwner
   /** 由持有者提供：立刻释放麦克风（必须同步、幂等） */
   release: () => void
 }
@@ -44,7 +47,7 @@ function safeRelease(entry: MicHolder, reason: string): void {
  * @returns 释放函数（幂等）。只有当前持有者调用才会真正释放，
  *          避免「旧引擎的清理回调把新引擎刚拿到的麦克风关掉」。
  */
-export function acquireMic(owner: SttEngineKind, release: () => void): () => void {
+export function acquireMic(owner: MicOwner, release: () => void): () => void {
   if (holder !== null) {
     const previous = holder
     holder = null
@@ -68,8 +71,29 @@ export function acquireMic(owner: SttEngineKind, release: () => void): () => voi
   }
 }
 
-/** 强制释放指定引擎的麦克风（切引擎时兜底调用） */
-export function releaseMic(owner: SttEngineKind): void {
+/**
+ * 尝试申请麦克风：已有持有者时返回 null，不抢占。
+ * 音乐律动用这个入口 —— 语音识别永远优先，律动不能把正在听写的麦克风抢走。
+ */
+export function tryAcquireMic(owner: MicOwner, release: () => void): (() => void) | null {
+  if (holder !== null) {
+    return null
+  }
+  const entry: MicHolder = { owner, release }
+  holder = entry
+  console.info(`[voice:mic] ${owner} 取得麦克风（非抢占）`)
+  return () => {
+    if (holder !== entry) {
+      return
+    }
+    holder = null
+    console.info(`[voice:mic] ${owner} 释放麦克风`)
+    safeRelease(entry, 'owner cleanup')
+  }
+}
+
+/** 强制释放指定持有者的麦克风（切引擎时兜底调用） */
+export function releaseMic(owner: MicOwner): void {
   if (holder === null || holder.owner !== owner) {
     return
   }
@@ -80,6 +104,6 @@ export function releaseMic(owner: SttEngineKind): void {
 }
 
 /** 当前持有者，便于排查「到底是谁占着麦克风」 */
-export function currentMicOwner(): SttEngineKind | null {
+export function currentMicOwner(): MicOwner | null {
   return holder?.owner ?? null
 }

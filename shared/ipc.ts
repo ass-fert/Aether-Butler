@@ -29,6 +29,48 @@ export const IPC_CHANNELS = {
   voiceOpenModelDir: 'voice:open-model-dir',
   /** 用系统浏览器打开白名单外链（模型下载页） */
   openExternal: 'app:open-external',
+  /** 渲染进程异常上报（ErrorBoundary / window.onerror / unhandledrejection） */
+  rendererError: 'log:renderer-error',
+  /** 导出诊断日志：把渲染进程缓存刷进 renderer.log，并定位 main.log */
+  exportDiagnostics: 'log:export-diagnostics',
+  /** 应用与运行时版本信息（关于面板） */
+  appInfo: 'app:info',
+  /** 手动检查更新 */
+  updateCheck: 'update:check',
+  /** 下载已经发现的更新 */
+  updateDownload: 'update:download',
+  /** 重启并安装已经下载好的更新 */
+  updateQuitAndInstall: 'update:quit-and-install',
+  /** 读取当前更新快照（面板刚打开时补一次状态） */
+  updateSnapshot: 'update:snapshot',
+  /** 读取本地 RAG 记忆索引（JSON 字符串，不存在时返回 null） */
+  memoryLoad: 'memory:load',
+  /** 覆盖写入本地 RAG 记忆索引 */
+  memorySave: 'memory:save',
+  /** 渲染进程把最新天气报告给主进程（天气突变心跳用） */
+  heartbeatReportWeather: 'heartbeat:report-weather',
+  /** 同步主动问候开关与上次触发时间（跨重启冷却） */
+  heartbeatSyncState: 'heartbeat:sync-state',
+  /** 读取当前系统媒体会话快照 */
+  mediaGet: 'media:get',
+  /** 控制系统媒体：播放 / 暂停 / 上一首 / 下一首 */
+  mediaControl: 'media:control',
+  /** 把渲染进程事件派发给用户插件 */
+  pluginDispatch: 'plugin:dispatch',
+  /** 列出已加载插件 */
+  pluginList: 'plugin:list',
+  /** 重新扫描/加载插件 */
+  pluginReload: 'plugin:reload',
+  /** 在资源管理器中打开插件目录 */
+  pluginOpenDir: 'plugin:open-dir',
+  /** 读取局域网遥控服务器状态 */
+  lanGetStatus: 'lan:get-status',
+  /** 启动局域网遥控服务器 */
+  lanStart: 'lan:start',
+  /** 关闭局域网遥控服务器 */
+  lanStop: 'lan:stop',
+  /** 渲染进程向手机端广播消息（AI 回复等） */
+  lanBroadcast: 'lan:broadcast',
 } as const
 
 /** 主进程 → 渲染进程的单向事件名 */
@@ -39,6 +81,24 @@ export const SYSTEM_CHANNELS = {
 
 /** MQTT 连接状态推送通道 */
 export const MQTT_STATUS_CHANNEL = 'mqtt:status'
+
+/** 自动更新状态推送通道（主进程 → 渲染进程） */
+export const UPDATE_STATUS_CHANNEL = 'update:status'
+
+/** 主动心跳触发通道（主进程 → 渲染进程） */
+export const HEARTBEAT_CHANNEL = 'heartbeat:trigger'
+
+/** 系统媒体变化推送通道（主进程 → 渲染进程） */
+export const MEDIA_CHANGED_CHANNEL = 'media:changed'
+
+/** 插件向渲染进程广播自定义事件的通道 */
+export const PLUGIN_EVENT_CHANNEL = 'plugin:event'
+
+/** 手机端消息 → 渲染进程 */
+export const LAN_MESSAGE_CHANNEL = 'lan:message'
+
+/** 局域网服务器状态变化 → 渲染进程 */
+export const LAN_STATUS_CHANNEL = 'lan:status'
 
 /**
  * MQTT 连接配置。
@@ -288,6 +348,218 @@ export interface VoiceModelInspection {
   message: string | null
 }
 
+/** 渲染进程日志的级别：与 electron-log 的 file transport 一一对应 */
+export type RendererLogLevel = 'info' | 'warn' | 'error'
+
+/**
+ * 渲染进程 → 主进程的异常日志负载。
+ *
+ * 只允许纯数据：Error / DOM 节点 / Date 不能可靠地跨进程结构化克隆，
+ * 所以时间戳传毫秒数、堆栈在发出去之前就拍平成字符串。
+ */
+export interface RendererLogPayload {
+  level: RendererLogLevel
+  message: string
+  /** 完整堆栈（包含 React 组件栈）；没有堆栈时省略 */
+  stack?: string
+  /** 来源标记：error-boundary / window.onerror / unhandledrejection … */
+  source: string
+  /** 毫秒时间戳 */
+  at: number
+}
+
+/** 诊断日志导出结果：ok=false 时 path 是期望的日志目录，便于用户手动去找 */
+export interface LogExportResult {
+  ok: boolean
+  path: string
+  message: string
+}
+
+/** 关于面板展示的运行时信息 */
+export interface AppInfo {
+  name: string
+  version: string
+  electron: string
+  chrome: string
+  node: string
+  platform: string
+  arch: string
+  isPackaged: boolean
+  /** 主日志文件绝对路径，展示给用户复制 */
+  logPath: string
+}
+
+/**
+ * 设置面板展示的自动更新状态，与 Zustand 的 updateStatus 一一对应。
+ *
+ * 'error' / 'not-available' 不在这里：它们是「一次检查」的瞬时结果，
+ * 常驻状态保持 idle 即可，具体原因由 UpdateEvent.message 呈现。
+ */
+export type UpdateStatus = 'idle' | 'checking' | 'available' | 'downloaded'
+
+/** 主进程广播的完整更新阶段：比 UpdateStatus 多两个瞬时结果 */
+export type UpdatePhase = UpdateStatus | 'error' | 'not-available'
+
+/** 主进程 → 渲染进程的更新事件 */
+export interface UpdateEvent {
+  phase: UpdatePhase
+  /** 目标版本号；idle / checking 时可能为 null */
+  version: string | null
+  /** 给用户看的中文说明 */
+  message: string
+  /** 下载进度 0~100；非下载阶段为 null */
+  progress: number | null
+}
+
+/** 手动检查更新的返回 */
+export interface UpdateCheckResult {
+  ok: boolean
+  phase: UpdatePhase
+  version: string | null
+  message: string
+}
+
+/** 下载 / 重启安装等更新动作的统一返回 */
+export interface UpdateActionResult {
+  ok: boolean
+  message: string
+}
+
+/**
+ * 主动心跳触发原因（Sprint 8.3）。
+ * 'idle_too_long'：闲置超过 2 小时且窗口失焦；
+ * 'scheduled_time'：每天 9:00 / 22:00 的固定问候点；
+ * 'weather_changed'：天气从非恶劣突变为雨/雷雨/雪。
+ */
+export type HeartbeatTriggerType = 'idle_too_long' | 'scheduled_time' | 'weather_changed'
+
+/** 主进程 → 渲染进程的主动问候触发 */
+export interface HeartbeatTrigger {
+  type: HeartbeatTriggerType
+  /** 中文说明，直接拼进 System Prompt 与日志 */
+  detail: string
+  /** 主进程触发时间（毫秒时间戳） */
+  at: number
+}
+
+/** 渲染进程 → 主进程：同步开关与上次主动问候时间，避免重启后立刻再触发 */
+export interface HeartbeatSyncPayload {
+  enabled: boolean
+  lastInteractionAt: number
+}
+
+/** 系统媒体播放状态（与 Windows SMTC 的 PlaybackStatus 对齐后的封闭枚举） */
+export type MediaPlaybackStatus = 'playing' | 'paused' | 'stopped' | 'unknown'
+
+/**
+ * 当前系统媒体信息（Sprint 8.4）。
+ *
+ * supported=false 表示当前平台/系统不支持 SMTC（非 Windows 或系统过旧）；
+ * available=false 表示支持但当前没有任何媒体会话。
+ * 这两种情况渲染进程都必须安静隐藏媒体条，不能报错。
+ */
+export interface MediaInfo {
+  available: boolean
+  supported: boolean
+  title: string
+  artist: string
+  album: string
+  isPlaying: boolean
+  playbackStatus: MediaPlaybackStatus
+  /** 来源应用 AUMID（便于排查是哪款播放器） */
+  sourceAppId: string
+  /** 快照更新时间（毫秒） */
+  updatedAt: number
+}
+
+/** 允许的媒体控制指令 */
+export type MediaControlAction = 'play' | 'pause' | 'toggle' | 'next' | 'previous'
+
+/** 媒体控制结果：失败也走正常返回，不抛异常 */
+export interface MediaControlResult {
+  ok: boolean
+  message: string
+}
+
+/** 插件可监听的固定事件（Sprint 8.5） */
+export type PluginEventName = 'onUserInput' | 'onAIResponse' | 'onActionTriggered'
+
+/** 插件返回的受限动作请求；渲染进程会做二次白名单校验 */
+export interface PluginActionRequest {
+  type: string
+  payload?: Record<string, unknown>
+}
+
+/** 单个插件对一次事件的处理结果 */
+export interface PluginHookResult {
+  /** 拦截：onUserInput 阻止发送 */
+  block?: boolean
+  /** 替换文本（onUserInput 替换用户输入） */
+  text?: string
+  /** 显示给用户的提示 */
+  message?: string
+  /** 追加动作，由渲染进程 actionRouter 执行 */
+  action?: PluginActionRequest
+}
+
+export interface PluginDispatchResult {
+  results: PluginHookResult[]
+  errors: string[]
+}
+
+export interface PluginInfo {
+  file: string
+  name: string
+  hooks: PluginEventName[]
+  error: string | null
+}
+
+export interface PluginListResult {
+  dir: string
+  plugins: PluginInfo[]
+}
+
+/** 插件 api.emit() 广播到渲染进程的事件 */
+export interface PluginEmitPayload {
+  event: string
+  data: unknown
+}
+
+/** 手机端 WebSocket 发来的消息（严格封闭） */
+export type LanClientMessage =
+  | { type: 'chat'; text: string }
+  | { type: 'media'; action: MediaControlAction }
+  | { type: 'motion'; action: string }
+
+/** 主进程 → 手机端的消息 */
+export type LanServerMessage =
+  | { type: 'ai_reply'; text: string; at: number }
+  | { type: 'info'; message: string; at: number }
+  | { type: 'error'; message: string }
+
+/** 主进程 → 渲染进程的封装：保留手机消息与接收时间 */
+export interface LanMessageEnvelope {
+  message: LanClientMessage
+  receivedAt: number
+}
+
+/** 局域网遥控服务器状态 */
+export interface LanRemoteStatus {
+  running: boolean
+  port: number | null
+  token: string | null
+  /** 局域网 IPv4；找不到时 null */
+  lanIp: string | null
+  /** 手机扫码地址；无局域网 IP 时为 null */
+  url: string | null
+  /** 主进程生成的二维码 data URL */
+  qrDataUrl: string | null
+  /** 当前 WebSocket 连接数 */
+  clients: number
+  /** 给用户看的状态说明 */
+  message: string
+}
+
 /**
  * 暴露到 window.electronAPI 的全部能力（白名单）。
  * preload 用 satisfies 校验实现、renderer 用它做类型提示，两边共用同一份定义。
@@ -358,4 +630,85 @@ export interface ButlerApi {
    * 主进程只放行模型托管站（huggingface.co / github.com 等），其它域名一律拒绝。
    */
   openExternal: (url: string) => Promise<boolean>
+
+  /** 上报渲染进程异常；主进程写入 userData/logs/renderer.log */
+  reportRendererError: (payload: RendererLogPayload) => Promise<boolean>
+
+  /** 把渲染进程缓存的日志刷进 renderer.log，并在资源管理器中定位 main.log */
+  exportDiagnostics: (lines: string[]) => Promise<LogExportResult>
+
+  /** 读取版本与运行时信息（关于面板） */
+  getAppInfo: () => Promise<AppInfo>
+
+  /** 手动检查更新；开发模式（未打包）返回 ok=false 的说明，不会抛异常 */
+  checkForUpdates: () => Promise<UpdateCheckResult>
+
+  /** 下载发现的更新；restartWhenDone=true 时下载完成后立即重启安装 */
+  downloadUpdate: (restartWhenDone?: boolean) => Promise<UpdateActionResult>
+
+  /** 重启并安装已经下载好的更新 */
+  quitAndInstallUpdate: () => Promise<boolean>
+
+  /** 读取当前更新快照（面板打开时补一次状态） */
+  getUpdateSnapshot: () => Promise<UpdateEvent>
+
+  /** 订阅更新状态推送；返回取消函数供 useEffect 清理 */
+  onUpdateStatus: (callback: (event: UpdateEvent) => void) => Unsubscribe
+
+  /** 读取本地 RAG 记忆索引 JSON；文件不存在或损坏时返回 null */
+  loadMemoryIndex: () => Promise<string | null>
+
+  /** 覆盖写入本地 RAG 记忆索引；超过体积上限会被主进程拒绝 */
+  saveMemoryIndex: (json: string) => Promise<boolean>
+
+  /** 把一次成功/失败的天气结果报告给主进程（用于天气突变心跳） */
+  reportWeather: (result: WeatherResult) => Promise<boolean>
+
+  /** 同步主动问候开关与冷却时间 */
+  syncHeartbeatState: (payload: HeartbeatSyncPayload) => Promise<boolean>
+
+  /** 订阅主进程主动心跳；返回取消函数供 useEffect 清理 */
+  onHeartbeat: (callback: (trigger: HeartbeatTrigger) => void) => Unsubscribe
+
+  /** 读取当前系统媒体快照；无媒体/不支持时返回 available=false 的安全结构 */
+  getMediaInfo: () => Promise<MediaInfo>
+
+  /** 订阅系统媒体变化（切歌、播放/暂停、会话消失） */
+  onMediaChanged: (callback: (media: MediaInfo) => void) => Unsubscribe
+
+  /** 控制系统媒体；非 Windows/无会话时返回 ok=false 的中文说明 */
+  controlMedia: (action: MediaControlAction) => Promise<MediaControlResult>
+
+  /** 把用户输入 / AI 回复 / 动作事件派发给本地插件 */
+  dispatchPluginEvent: (event: PluginEventName, data: unknown) => Promise<PluginDispatchResult>
+
+  /** 列出 userData/plugins 下已加载的插件 */
+  listPlugins: () => Promise<PluginListResult>
+
+  /** 重新扫描插件目录 */
+  reloadPlugins: () => Promise<PluginListResult>
+
+  /** 在资源管理器中打开插件目录 */
+  openPluginDir: () => Promise<boolean>
+
+  /** 订阅插件 api.emit() 的自定义事件 */
+  onPluginEvent: (callback: (payload: PluginEmitPayload) => void) => Unsubscribe
+
+  /** 读取局域网遥控状态 */
+  getLanStatus: () => Promise<LanRemoteStatus>
+
+  /** 启动局域网遥控（自动避开端口冲突） */
+  startLanRemote: () => Promise<LanRemoteStatus>
+
+  /** 关闭局域网遥控并释放端口 */
+  stopLanRemote: () => Promise<LanRemoteStatus>
+
+  /** 向所有手机端广播消息；服务器未运行时返回 false */
+  broadcastLan: (message: LanServerMessage) => Promise<boolean>
+
+  /** 订阅手机端发来的聊天/动作消息 */
+  onLanMessage: (callback: (envelope: LanMessageEnvelope) => void) => Unsubscribe
+
+  /** 订阅局域网服务器状态变化（客户端数变化等） */
+  onLanStatus: (callback: (status: LanRemoteStatus) => void) => Unsubscribe
 }

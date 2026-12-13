@@ -1,4 +1,5 @@
 import { buildWeatherPromptLine } from '@/core/weatherState'
+import { buildMediaPromptLine } from '@/core/mediaState'
 import { useAppStore } from '@/store/useAppStore'
 
 /**
@@ -60,6 +61,14 @@ export interface AIResponse {
   motion?: string
   expression?: string
   action?: AIAction
+}
+
+/** streamChat 的附加 System 上下文（Sprint 8.3：本地记忆 + 主动问候指令） */
+export interface StreamChatOptions {
+  /** 本地 RAG 检索出的相关记忆，已由 memoryService 格式化成一段文本 */
+  memoryContext?: string | null
+  /** 额外的 system 指令，例如主动问候的角色约束 */
+  extraSystemLines?: readonly string[]
 }
 
 /**
@@ -495,6 +504,7 @@ export async function streamChat(
   messages: ChatMessage[],
   onChunk: (text: string) => void,
   signal?: AbortSignal,
+  options: StreamChatOptions = {},
 ): Promise<string> {
   const { ai } = useAppStore.getState()
 
@@ -516,6 +526,22 @@ export async function streamChat(
   const systemMessages: ChatMessage[] = [{ role: 'system', content: ai.prompt }]
   if (weatherLine !== null) {
     systemMessages.push({ role: 'system', content: weatherLine })
+  }
+  const mediaLine = buildMediaPromptLine()
+  if (mediaLine !== null) {
+    systemMessages.push({ role: 'system', content: mediaLine })
+  }
+  if (
+    options.memoryContext !== undefined &&
+    options.memoryContext !== null &&
+    options.memoryContext.trim().length > 0
+  ) {
+    systemMessages.push({ role: 'system', content: options.memoryContext })
+  }
+  for (const line of options.extraSystemLines ?? []) {
+    if (line.trim().length > 0) {
+      systemMessages.push({ role: 'system', content: line })
+    }
   }
   systemMessages.push({ role: 'system', content: JSON_PROTOCOL })
 

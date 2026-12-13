@@ -1,17 +1,36 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
 import {
+  HEARTBEAT_CHANNEL,
   IPC_CHANNELS,
+  LAN_MESSAGE_CHANNEL,
+  LAN_STATUS_CHANNEL,
+  MEDIA_CHANGED_CHANNEL,
   MQTT_STATUS_CHANNEL,
+  PLUGIN_EVENT_CHANNEL,
   SYSTEM_CHANNELS,
+  UPDATE_STATUS_CHANNEL,
   WEATHER_CONDITIONS,
+  type AppInfo,
   type ButlerApi,
   type CategoryExpenseTotal,
   type DailyExpenseTotal,
   type DbAction,
+  type HeartbeatSyncPayload,
+  type HeartbeatTrigger,
+  type HeartbeatTriggerType,
   type IpcResult,
+  type LogExportResult,
+  type LanClientMessage,
+  type LanMessageEnvelope,
+  type LanRemoteStatus,
+  type LanServerMessage,
   type MailResult,
   type MailSendPayload,
+  type MediaControlAction,
+  type MediaControlResult,
+  type MediaInfo,
+  type MediaPlaybackStatus,
   type MediaSelection,
   type ModelDescriptor,
   type ModelEntry,
@@ -21,7 +40,19 @@ import {
   type MqttConfig,
   type MqttResult,
   type MqttStatus,
+  type PluginDispatchResult,
+  type PluginEmitPayload,
+  type PluginEventName,
+  type PluginHookResult,
+  type PluginInfo,
+  type PluginListResult,
+  type RendererLogLevel,
+  type RendererLogPayload,
   type SmtpConfig,
+  type UpdateActionResult,
+  type UpdateCheckResult,
+  type UpdateEvent,
+  type UpdatePhase,
   type WeatherCondition,
   type WeatherResult,
   type VoiceModelInspection,
@@ -51,11 +82,21 @@ require('@runanywhere/electron/preload')
 
 type Listener = () => void
 type StatusListener = (status: MqttStatus) => void
+type UpdateListener = (event: UpdateEvent) => void
+type HeartbeatListener = (trigger: HeartbeatTrigger) => void
+type MediaListener = (media: MediaInfo) => void
+type PluginEventListener = (payload: PluginEmitPayload) => void
 
 /** 每个通道只向 ipcRenderer 注册一次，内部用 Set 分发，避免重复挂载累积监听器 */
 const sleepListeners = new Set<Listener>()
 const wakeListeners = new Set<Listener>()
 const mqttStatusListeners = new Set<StatusListener>()
+const updateStatusListeners = new Set<UpdateListener>()
+const heartbeatListeners = new Set<HeartbeatListener>()
+const mediaListeners = new Set<MediaListener>()
+const pluginEventListeners = new Set<PluginEventListener>()
+const lanMessageListeners = new Set<(envelope: LanMessageEnvelope) => void>()
+const lanStatusListeners = new Set<(status: LanRemoteStatus) => void>()
 
 function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -82,6 +123,66 @@ function notifyStatus(status: MqttStatus): void {
   }
 }
 
+function notifyUpdateStatus(event: UpdateEvent): void {
+  for (const listener of updateStatusListeners) {
+    try {
+      listener(event)
+    } catch (error: unknown) {
+      console.error('[preload] 更新状态回调抛错:', toMessage(error))
+    }
+  }
+}
+
+function notifyHeartbeat(trigger: HeartbeatTrigger): void {
+  for (const listener of heartbeatListeners) {
+    try {
+      listener(trigger)
+    } catch (error: unknown) {
+      console.error('[preload] 主动心跳回调抛错:', toMessage(error))
+    }
+  }
+}
+
+function notifyMedia(media: MediaInfo): void {
+  for (const listener of mediaListeners) {
+    try {
+      listener(media)
+    } catch (error: unknown) {
+      console.error('[preload] 媒体状态回调抛错:', toMessage(error))
+    }
+  }
+}
+
+function notifyPluginEvent(payload: PluginEmitPayload): void {
+  for (const listener of pluginEventListeners) {
+    try {
+      listener(payload)
+    } catch (error: unknown) {
+      console.error('[preload] 插件事件回调抛错:', toMessage(error))
+    }
+  }
+}
+
+function notifyLanMessage(envelope: LanMessageEnvelope): void {
+  for (const listener of lanMessageListeners) {
+    try {
+      listener(envelope)
+    } catch (error: unknown) {
+      console.error('[preload] 局域网消息回调抛错:', toMessage(error))
+    }
+  }
+}
+
+function notifyLanStatus(status: LanRemoteStatus): void {
+  for (const listener of lanStatusListeners) {
+    try {
+      listener(status)
+    } catch (error: unknown) {
+      console.error('[preload] 局域网状态回调抛错:', toMessage(error))
+    }
+  }
+}
+
 const handleSleep: (event: IpcRendererEvent) => void = () => {
   notifyAll(sleepListeners)
 }
@@ -94,9 +195,70 @@ const handleMqttStatus: (event: IpcRendererEvent, status: MqttStatus) => void = 
   notifyStatus(status)
 }
 
+const handleUpdateStatus: (event: IpcRendererEvent, update: UpdateEvent) => void = (
+  _event,
+  update,
+) => {
+  notifyUpdateStatus(normalizeUpdateEvent(update))
+}
+
+const handleHeartbeat: (event: IpcRendererEvent, trigger: unknown) => void = (
+  _event,
+  trigger,
+) => {
+  const normalized = normalizeHeartbeatTrigger(trigger)
+  if (normalized !== null) {
+    notifyHeartbeat(normalized)
+  }
+}
+
+const handleMediaChanged: (event: IpcRendererEvent, media: unknown) => void = (
+  _event,
+  media,
+) => {
+  notifyMedia(normalizeMediaInfo(media))
+}
+
+const handlePluginEvent: (event: IpcRendererEvent, payload: unknown) => void = (
+  _event,
+  payload,
+) => {
+  if (!isRecord(payload)) {
+    return
+  }
+  const eventName = payload['event']
+  if (typeof eventName !== 'string' || eventName.length === 0) {
+    return
+  }
+  notifyPluginEvent({ event: eventName.slice(0, 80), data: payload['data'] })
+}
+
+const handleLanMessage: (event: IpcRendererEvent, payload: unknown) => void = (
+  _event,
+  payload,
+) => {
+  const envelope = normalizeLanEnvelope(payload)
+  if (envelope !== null) {
+    notifyLanMessage(envelope)
+  }
+}
+
+const handleLanStatus: (event: IpcRendererEvent, payload: unknown) => void = (
+  _event,
+  payload,
+) => {
+  notifyLanStatus(normalizeLanStatus(payload))
+}
+
 ipcRenderer.on(SYSTEM_CHANNELS.sleep, handleSleep)
 ipcRenderer.on(SYSTEM_CHANNELS.wake, handleWake)
 ipcRenderer.on(MQTT_STATUS_CHANNEL, handleMqttStatus)
+ipcRenderer.on(UPDATE_STATUS_CHANNEL, handleUpdateStatus)
+ipcRenderer.on(HEARTBEAT_CHANNEL, handleHeartbeat)
+ipcRenderer.on(MEDIA_CHANGED_CHANNEL, handleMediaChanged)
+ipcRenderer.on(PLUGIN_EVENT_CHANNEL, handlePluginEvent)
+ipcRenderer.on(LAN_MESSAGE_CHANNEL, handleLanMessage)
+ipcRenderer.on(LAN_STATUS_CHANNEL, handleLanStatus)
 
 /** 注册监听：拒绝非函数入参，并返回可用于 useEffect 清理的取消函数 */
 function subscribe<T>(target: Set<T>, callback: T, channel: string): () => void {
@@ -409,6 +571,468 @@ function normalizeWeatherResult(raw: unknown, requestedCity: string): WeatherRes
     description,
     fetchedAt,
   }
+}
+
+const RENDERER_LOG_LEVELS: readonly RendererLogLevel[] = ['info', 'warn', 'error']
+
+function isRendererLogLevel(value: unknown): value is RendererLogLevel {
+  return typeof value === 'string' && RENDERER_LOG_LEVELS.some((level) => level === value)
+}
+
+/**
+ * 日志负载入参校验。
+ * 主进程还会再做一次长度截断与校验；这里只挡住类型明显不对的调用，
+ * 让它尽早失败在渲染进程，而不是把垃圾数据送进日志文件。
+ */
+function validateRendererLogPayload(input: unknown): RendererLogPayload {
+  if (!isRecord(input)) {
+    throw new TypeError('[preload] 日志负载必须是对象')
+  }
+  const level = input['level']
+  const message = input['message']
+  const source = input['source']
+  const at = input['at']
+  if (!isRendererLogLevel(level)) {
+    throw new TypeError('[preload] 日志级别必须是 info / warn / error')
+  }
+  if (typeof message !== 'string' || typeof source !== 'string') {
+    throw new TypeError('[preload] 日志 message / source 必须是字符串')
+  }
+  if (typeof at !== 'number' || !Number.isFinite(at)) {
+    throw new TypeError('[preload] 日志时间戳必须是有限数字')
+  }
+
+  const payload: RendererLogPayload = { level, message, source, at }
+  const stack = input['stack']
+  if (typeof stack === 'string' && stack.trim().length > 0) {
+    payload.stack = stack
+  }
+  return payload
+}
+
+const UPDATE_PHASES: readonly UpdatePhase[] = [
+  'idle',
+  'checking',
+  'available',
+  'downloaded',
+  'error',
+  'not-available',
+]
+
+function isUpdatePhase(value: unknown): value is UpdatePhase {
+  return typeof value === 'string' && UPDATE_PHASES.some((phase) => phase === value)
+}
+
+function normalizeUpdateEvent(raw: unknown): UpdateEvent {
+  const fallback: UpdateEvent = {
+    phase: 'idle',
+    version: null,
+    message: '主进程返回了非预期的更新状态',
+    progress: null,
+  }
+  if (!isRecord(raw) || !isUpdatePhase(raw['phase'])) {
+    return fallback
+  }
+
+  const version = raw['version']
+  const message = raw['message']
+  const progress = raw['progress']
+  return {
+    phase: raw['phase'],
+    version: typeof version === 'string' && version.length > 0 ? version : null,
+    message: typeof message === 'string' ? message : '',
+    progress:
+      typeof progress === 'number' && Number.isFinite(progress) ? Math.round(progress) : null,
+  }
+}
+
+function normalizeAppInfo(raw: unknown): AppInfo {
+  const pick = (key: string, fallback: string): string => {
+    if (!isRecord(raw)) {
+      return fallback
+    }
+    const value = raw[key]
+    return typeof value === 'string' ? value : fallback
+  }
+  return {
+    name: pick('name', 'AI 管家'),
+    version: pick('version', ''),
+    electron: pick('electron', 'unknown'),
+    chrome: pick('chrome', 'unknown'),
+    node: pick('node', 'unknown'),
+    platform: pick('platform', 'unknown'),
+    arch: pick('arch', 'unknown'),
+    isPackaged: isRecord(raw) && raw['isPackaged'] === true,
+    logPath: pick('logPath', ''),
+  }
+}
+
+function normalizeLogExportResult(raw: unknown): LogExportResult {
+  if (!isRecord(raw)) {
+    return { ok: false, path: '', message: '主进程返回了非预期的结果' }
+  }
+  return {
+    ok: raw['ok'] === true,
+    path: typeof raw['path'] === 'string' ? raw['path'] : '',
+    message: typeof raw['message'] === 'string' ? raw['message'] : '导出诊断日志失败',
+  }
+}
+
+function normalizeUpdateCheckResult(raw: unknown): UpdateCheckResult {
+  if (!isRecord(raw) || !isUpdatePhase(raw['phase'])) {
+    return {
+      ok: false,
+      phase: 'error',
+      version: null,
+      message: '主进程返回了非预期的检查结果',
+    }
+  }
+  return {
+    ok: raw['ok'] === true,
+    phase: raw['phase'],
+    version: typeof raw['version'] === 'string' && raw['version'].length > 0 ? raw['version'] : null,
+    message: typeof raw['message'] === 'string' ? raw['message'] : '',
+  }
+}
+
+function normalizeUpdateActionResult(raw: unknown): UpdateActionResult {
+  if (!isRecord(raw)) {
+    return { ok: false, message: '主进程返回了非预期的结果' }
+  }
+  return {
+    ok: raw['ok'] === true,
+    message: typeof raw['message'] === 'string' ? raw['message'] : '',
+  }
+}
+
+const HEARTBEAT_TRIGGER_TYPES: readonly HeartbeatTriggerType[] = [
+  'idle_too_long',
+  'scheduled_time',
+  'weather_changed',
+]
+
+function isHeartbeatTriggerType(value: unknown): value is HeartbeatTriggerType {
+  return (
+    typeof value === 'string' &&
+    HEARTBEAT_TRIGGER_TYPES.some((candidate) => candidate === value)
+  )
+}
+
+/** 主进程发来的触发同样不可信：字段不全时直接丢弃，不让渲染层拿到半截对象 */
+function normalizeHeartbeatTrigger(raw: unknown): HeartbeatTrigger | null {
+  if (!isRecord(raw)) {
+    return null
+  }
+  const type = raw['type']
+  const detail = raw['detail']
+  const at = raw['at']
+  if (!isHeartbeatTriggerType(type)) {
+    return null
+  }
+  if (typeof at !== 'number' || !Number.isFinite(at)) {
+    return null
+  }
+  return {
+    type,
+    detail: typeof detail === 'string' ? detail.slice(0, 200) : '',
+    at: Math.trunc(at),
+  }
+}
+
+function validateHeartbeatSyncPayload(input: unknown): HeartbeatSyncPayload {
+  if (!isRecord(input)) {
+    throw new TypeError('[preload] 心跳同步负载必须是对象')
+  }
+  const enabled = input['enabled']
+  const lastInteractionAt = input['lastInteractionAt']
+  if (typeof enabled !== 'boolean') {
+    throw new TypeError('[preload] 心跳同步 enabled 必须是布尔值')
+  }
+  if (typeof lastInteractionAt !== 'number' || !Number.isFinite(lastInteractionAt)) {
+    throw new TypeError('[preload] 心跳同步 lastInteractionAt 必须是有限数字')
+  }
+  return { enabled, lastInteractionAt: Math.max(0, Math.trunc(lastInteractionAt)) }
+}
+
+/** 天气上报：字段必须完整，避免主进程把坏数据当作「突变」依据 */
+function validateWeatherReport(input: unknown): WeatherResult | null {
+  if (!isRecord(input)) {
+    return null
+  }
+  const success = input['success']
+  const weather = input['weather']
+  const temp = input['temp']
+  const city = input['city']
+  const description = input['description']
+  const fetchedAt = input['fetchedAt']
+  if (typeof success !== 'boolean' || !isWeatherCondition(weather)) {
+    return null
+  }
+  if (typeof temp !== 'number' || !Number.isFinite(temp)) {
+    return null
+  }
+  if (typeof city !== 'string' || typeof description !== 'string') {
+    return null
+  }
+  if (typeof fetchedAt !== 'number' || !Number.isFinite(fetchedAt)) {
+    return null
+  }
+  return { success, weather, temp, city, description, fetchedAt }
+}
+
+const MEDIA_PLAYBACK_STATUSES: readonly MediaPlaybackStatus[] = [
+  'playing',
+  'paused',
+  'stopped',
+  'unknown',
+]
+
+function isMediaPlaybackStatus(value: unknown): value is MediaPlaybackStatus {
+  return (
+    typeof value === 'string' &&
+    MEDIA_PLAYBACK_STATUSES.some((status) => status === value)
+  )
+}
+
+/** 主进程发来的媒体快照同样逐字段校验，坏数据回落为「不支持/无媒体」 */
+function normalizeMediaInfo(raw: unknown): MediaInfo {
+  const fallback: MediaInfo = {
+    available: false,
+    supported: false,
+    title: '',
+    artist: '',
+    album: '',
+    isPlaying: false,
+    playbackStatus: 'unknown',
+    sourceAppId: '',
+    updatedAt: Date.now(),
+  }
+  if (!isRecord(raw)) {
+    return fallback
+  }
+
+  const text = (key: string): string => {
+    const value = raw[key]
+    return typeof value === 'string' ? value.slice(0, 200) : ''
+  }
+
+  const playbackStatus = isMediaPlaybackStatus(raw['playbackStatus'])
+    ? raw['playbackStatus']
+    : 'unknown'
+  const updatedAt = raw['updatedAt']
+
+  return {
+    available: raw['available'] === true,
+    supported: raw['supported'] === true,
+    title: text('title'),
+    artist: text('artist'),
+    album: text('album'),
+    isPlaying: raw['isPlaying'] === true,
+    playbackStatus,
+    sourceAppId: text('sourceAppId'),
+    updatedAt:
+      typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : Date.now(),
+  }
+}
+
+function isMediaControlAction(value: unknown): value is MediaControlAction {
+  return (
+    value === 'play' ||
+    value === 'pause' ||
+    value === 'toggle' ||
+    value === 'next' ||
+    value === 'previous'
+  )
+}
+
+function normalizeMediaControlResult(raw: unknown): MediaControlResult {
+  if (!isRecord(raw)) {
+    return { ok: false, message: '主进程返回了非预期的媒体控制结果' }
+  }
+  return {
+    ok: raw['ok'] === true,
+    message: typeof raw['message'] === 'string' ? raw['message'].slice(0, 300) : '',
+  }
+}
+
+const PLUGIN_EVENT_NAMES: readonly PluginEventName[] = [
+  'onUserInput',
+  'onAIResponse',
+  'onActionTriggered',
+]
+
+function isPluginEventName(value: unknown): value is PluginEventName {
+  return (
+    typeof value === 'string' &&
+    PLUGIN_EVENT_NAMES.some((candidate) => candidate === value)
+  )
+}
+
+function normalizePluginHookResult(raw: unknown): PluginHookResult | null {
+  if (!isRecord(raw)) {
+    return null
+  }
+  const result: PluginHookResult = {}
+  if (raw['block'] === true) {
+    result.block = true
+  }
+  if (typeof raw['text'] === 'string') {
+    result.text = raw['text'].slice(0, 4_000)
+  }
+  if (typeof raw['message'] === 'string') {
+    result.message = raw['message'].slice(0, 500)
+  }
+  if (typeof raw['action'] === 'string' && raw['action'].length > 0) {
+    const action: { type: string; payload?: Record<string, unknown> } = {
+      type: raw['action'].slice(0, 60),
+    }
+    if (isRecord(raw['payload'])) {
+      action.payload = raw['payload']
+    }
+    result.action = action
+  } else if (isRecord(raw['action']) && typeof raw['action']['type'] === 'string') {
+    const action: { type: string; payload?: Record<string, unknown> } = {
+      type: raw['action']['type'].slice(0, 60),
+    }
+    if (isRecord(raw['action']['payload'])) {
+      action.payload = raw['action']['payload']
+    }
+    result.action = action
+  }
+  return Object.keys(result).length > 0 ? result : null
+}
+
+function normalizePluginDispatchResult(raw: unknown): PluginDispatchResult {
+  if (!isRecord(raw)) {
+    return { results: [], errors: ['主进程返回了非预期的插件结果'] }
+  }
+  const results = asUnknownArray(raw['results'])
+    .map(normalizePluginHookResult)
+    .filter((result): result is PluginHookResult => result !== null)
+    .slice(0, 10)
+  const errors = asUnknownArray(raw['errors'])
+    .filter((error): error is string => typeof error === 'string')
+    .map((error) => error.slice(0, 500))
+    .slice(0, 10)
+  return { results, errors }
+}
+
+function normalizePluginInfo(raw: unknown): PluginInfo | null {
+  if (!isRecord(raw)) {
+    return null
+  }
+  const file = raw['file']
+  const name = raw['name']
+  if (typeof file !== 'string' || typeof name !== 'string') {
+    return null
+  }
+  const hooks = asUnknownArray(raw['hooks'])
+    .filter((hook): hook is PluginEventName => isPluginEventName(hook))
+  return {
+    file: file.slice(0, 200),
+    name: name.slice(0, 80),
+    hooks: [...new Set(hooks)],
+    error: typeof raw['error'] === 'string' ? raw['error'].slice(0, 500) : null,
+  }
+}
+
+function normalizePluginListResult(raw: unknown): PluginListResult {
+  if (!isRecord(raw)) {
+    return { dir: '', plugins: [] }
+  }
+  return {
+    dir: typeof raw['dir'] === 'string' ? raw['dir'] : '',
+    plugins: asUnknownArray(raw['plugins'])
+      .map(normalizePluginInfo)
+      .filter((plugin): plugin is PluginInfo => plugin !== null),
+  }
+}
+
+function normalizeLanClientMessage(raw: unknown): LanClientMessage | null {
+  if (!isRecord(raw)) {
+    return null
+  }
+  if (raw['type'] === 'chat') {
+    const text = raw['text']
+    if (typeof text !== 'string') {
+      return null
+    }
+    const trimmed = text.trim().slice(0, 2_000)
+    return trimmed.length > 0 ? { type: 'chat', text: trimmed } : null
+  }
+  if (raw['type'] === 'media' && isMediaControlAction(raw['action'])) {
+    return { type: 'media', action: raw['action'] }
+  }
+  if (raw['type'] === 'motion') {
+    const action = raw['action']
+    if (typeof action !== 'string') {
+      return null
+    }
+    const trimmed = action.trim().slice(0, 80)
+    return trimmed.length > 0 ? { type: 'motion', action: trimmed } : null
+  }
+  return null
+}
+
+function normalizeLanEnvelope(raw: unknown): LanMessageEnvelope | null {
+  if (!isRecord(raw)) {
+    return null
+  }
+  const message = normalizeLanClientMessage(raw['message'])
+  if (message === null) {
+    return null
+  }
+  const receivedAt = raw['receivedAt']
+  return {
+    message,
+    receivedAt:
+      typeof receivedAt === 'number' && Number.isFinite(receivedAt) ? receivedAt : Date.now(),
+  }
+}
+
+function normalizeLanStatus(raw: unknown): LanRemoteStatus {
+  if (!isRecord(raw)) {
+    return {
+      running: false,
+      port: null,
+      token: null,
+      lanIp: null,
+      url: null,
+      qrDataUrl: null,
+      clients: 0,
+      message: '主进程返回了非预期的局域网状态',
+    }
+  }
+  const textOrNull = (value: unknown): string | null =>
+    typeof value === 'string' && value.length > 0 ? value : null
+  const port = raw['port']
+  const clients = raw['clients']
+  return {
+    running: raw['running'] === true,
+    port: typeof port === 'number' && Number.isFinite(port) ? Math.trunc(port) : null,
+    token: textOrNull(raw['token']),
+    lanIp: textOrNull(raw['lanIp']),
+    url: textOrNull(raw['url']),
+    qrDataUrl: textOrNull(raw['qrDataUrl']),
+    clients:
+      typeof clients === 'number' && Number.isFinite(clients)
+        ? Math.max(0, Math.trunc(clients))
+        : 0,
+    message: typeof raw['message'] === 'string' ? raw['message'].slice(0, 300) : '',
+  }
+}
+
+function normalizeLanServerMessage(raw: unknown): LanServerMessage | null {
+  if (!isRecord(raw)) {
+    return null
+  }
+  if (raw['type'] === 'ai_reply' && typeof raw['text'] === 'string') {
+    return { type: 'ai_reply', text: raw['text'].slice(0, 20_000), at: Date.now() }
+  }
+  if (raw['type'] === 'info' && typeof raw['message'] === 'string') {
+    return { type: 'info', message: raw['message'].slice(0, 500), at: Date.now() }
+  }
+  return null
 }
 
 /**
@@ -728,6 +1352,268 @@ const api = {
       return false
     }
   },
+
+  reportRendererError: async (payload: RendererLogPayload): Promise<boolean> => {
+    try {
+      const safePayload = validateRendererLogPayload(payload)
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.rendererError, safePayload)
+      return raw === true
+    } catch (error: unknown) {
+      // 这个 API 本身是「异常上报」的最后一环，它自己绝不能再抛：
+      // ErrorBoundary 的 componentDidCatch 里抛错会让 React 直接卸载整棵树
+      console.warn('[preload] 上报渲染进程日志失败:', toMessage(error))
+      return false
+    }
+  },
+
+  exportDiagnostics: async (lines: string[]): Promise<LogExportResult> => {
+    try {
+      const safeLines = Array.isArray(lines)
+        ? lines.filter((line): line is string => typeof line === 'string').slice(-500)
+        : []
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.exportDiagnostics, safeLines)
+      return normalizeLogExportResult(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 导出诊断日志失败:', toMessage(error))
+      return { ok: false, path: '', message: `导出诊断日志失败：${toMessage(error)}` }
+    }
+  },
+
+  getAppInfo: async (): Promise<AppInfo> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.appInfo)
+      return normalizeAppInfo(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 读取应用信息失败:', toMessage(error))
+      return normalizeAppInfo(null)
+    }
+  },
+
+  checkForUpdates: async (): Promise<UpdateCheckResult> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.updateCheck)
+      return normalizeUpdateCheckResult(raw)
+    } catch (error: unknown) {
+      return { ok: false, phase: 'error', version: null, message: toMessage(error) }
+    }
+  },
+
+  downloadUpdate: async (restartWhenDone: boolean = false): Promise<UpdateActionResult> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(
+        IPC_CHANNELS.updateDownload,
+        restartWhenDone === true,
+      )
+      return normalizeUpdateActionResult(raw)
+    } catch (error: unknown) {
+      return { ok: false, message: toMessage(error) }
+    }
+  },
+
+  quitAndInstallUpdate: async (): Promise<boolean> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.updateQuitAndInstall)
+      return raw === true
+    } catch (error: unknown) {
+      console.error('[preload] 重启安装更新失败:', toMessage(error))
+      return false
+    }
+  },
+
+  getUpdateSnapshot: async (): Promise<UpdateEvent> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.updateSnapshot)
+      return normalizeUpdateEvent(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 读取更新状态失败:', toMessage(error))
+      return normalizeUpdateEvent(null)
+    }
+  },
+
+  onUpdateStatus: (callback: (event: UpdateEvent) => void): (() => void) =>
+    subscribe(updateStatusListeners, callback, UPDATE_STATUS_CHANNEL),
+
+  loadMemoryIndex: async (): Promise<string | null> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.memoryLoad)
+      return typeof raw === 'string' && raw.length > 0 ? raw : null
+    } catch (error: unknown) {
+      console.error('[preload] 读取记忆索引失败:', toMessage(error))
+      return null
+    }
+  },
+
+  saveMemoryIndex: async (json: string): Promise<boolean> => {
+    try {
+      if (typeof json !== 'string' || json.length === 0) {
+        return false
+      }
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.memorySave, json)
+      return raw === true
+    } catch (error: unknown) {
+      console.error('[preload] 保存记忆索引失败:', toMessage(error))
+      return false
+    }
+  },
+
+  reportWeather: async (result: WeatherResult): Promise<boolean> => {
+    try {
+      const safeResult = validateWeatherReport(result)
+      if (safeResult === null) {
+        return false
+      }
+      const raw: unknown = await ipcRenderer.invoke(
+        IPC_CHANNELS.heartbeatReportWeather,
+        safeResult,
+      )
+      return raw === true
+    } catch (error: unknown) {
+      console.error('[preload] 上报天气失败:', toMessage(error))
+      return false
+    }
+  },
+
+  syncHeartbeatState: async (payload: HeartbeatSyncPayload): Promise<boolean> => {
+    try {
+      const safePayload = validateHeartbeatSyncPayload(payload)
+      const raw: unknown = await ipcRenderer.invoke(
+        IPC_CHANNELS.heartbeatSyncState,
+        safePayload,
+      )
+      return raw === true
+    } catch (error: unknown) {
+      console.error('[preload] 同步心跳状态失败:', toMessage(error))
+      return false
+    }
+  },
+
+  onHeartbeat: (callback: (trigger: HeartbeatTrigger) => void): (() => void) =>
+    subscribe(heartbeatListeners, callback, HEARTBEAT_CHANNEL),
+
+  getMediaInfo: async (): Promise<MediaInfo> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.mediaGet)
+      return normalizeMediaInfo(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 读取系统媒体信息失败:', toMessage(error))
+      return normalizeMediaInfo(null)
+    }
+  },
+
+  onMediaChanged: (callback: (media: MediaInfo) => void): (() => void) =>
+    subscribe(mediaListeners, callback, MEDIA_CHANGED_CHANNEL),
+
+  controlMedia: async (action: MediaControlAction): Promise<MediaControlResult> => {
+    try {
+      if (!isMediaControlAction(action)) {
+        return { ok: false, message: '未知的媒体操作' }
+      }
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.mediaControl, action)
+      return normalizeMediaControlResult(raw)
+    } catch (error: unknown) {
+      return { ok: false, message: toMessage(error) }
+    }
+  },
+
+  dispatchPluginEvent: async (
+    event: PluginEventName,
+    data: unknown,
+  ): Promise<PluginDispatchResult> => {
+    try {
+      if (!isPluginEventName(event)) {
+        return { results: [], errors: ['未知的插件事件'] }
+      }
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.pluginDispatch, { event, data })
+      return normalizePluginDispatchResult(raw)
+    } catch (error: unknown) {
+      return { results: [], errors: [toMessage(error)] }
+    }
+  },
+
+  listPlugins: async (): Promise<PluginListResult> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.pluginList)
+      return normalizePluginListResult(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 读取插件列表失败:', toMessage(error))
+      return { dir: '', plugins: [] }
+    }
+  },
+
+  reloadPlugins: async (): Promise<PluginListResult> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.pluginReload)
+      return normalizePluginListResult(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 重新加载插件失败:', toMessage(error))
+      return { dir: '', plugins: [] }
+    }
+  },
+
+  openPluginDir: async (): Promise<boolean> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.pluginOpenDir)
+      return raw === true
+    } catch (error: unknown) {
+      console.error('[preload] 打开插件目录失败:', toMessage(error))
+      return false
+    }
+  },
+
+  onPluginEvent: (callback: (payload: PluginEmitPayload) => void): (() => void) =>
+    subscribe(pluginEventListeners, callback, PLUGIN_EVENT_CHANNEL),
+
+  getLanStatus: async (): Promise<LanRemoteStatus> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.lanGetStatus)
+      return normalizeLanStatus(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 读取局域网状态失败:', toMessage(error))
+      return normalizeLanStatus(null)
+    }
+  },
+
+  startLanRemote: async (): Promise<LanRemoteStatus> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.lanStart)
+      return normalizeLanStatus(raw)
+    } catch (error: unknown) {
+      return normalizeLanStatus({
+        message: `启动失败：${toMessage(error)}`,
+      })
+    }
+  },
+
+  stopLanRemote: async (): Promise<LanRemoteStatus> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.lanStop)
+      return normalizeLanStatus(raw)
+    } catch (error: unknown) {
+      return normalizeLanStatus({
+        message: `关闭失败：${toMessage(error)}`,
+      })
+    }
+  },
+
+  broadcastLan: async (message: LanServerMessage): Promise<boolean> => {
+    try {
+      const safeMessage = normalizeLanServerMessage(message)
+      if (safeMessage === null) {
+        return false
+      }
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.lanBroadcast, safeMessage)
+      return raw === true
+    } catch (error: unknown) {
+      console.error('[preload] 广播局域网消息失败:', toMessage(error))
+      return false
+    }
+  },
+
+  onLanMessage: (callback: (envelope: LanMessageEnvelope) => void): (() => void) =>
+    subscribe(lanMessageListeners, callback, LAN_MESSAGE_CHANNEL),
+
+  onLanStatus: (callback: (status: LanRemoteStatus) => void): (() => void) =>
+    subscribe(lanStatusListeners, callback, LAN_STATUS_CHANNEL),
 } satisfies ButlerApi
 
 contextBridge.exposeInMainWorld('electronAPI', api)

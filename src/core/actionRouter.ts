@@ -1,4 +1,5 @@
 import { useAppStore } from '@/store/useAppStore'
+import { dispatchPluginEvent } from '@/core/eventBus'
 import type { AIAction, AIResponse } from './aiService'
 import type { MailResult, MailSendPayload, MqttResult } from '../../shared/ipc'
 
@@ -70,6 +71,25 @@ async function applyMotion(motion: string | undefined): Promise<void> {
   }
 
   const { model } = useAppStore.getState()
+
+  // 3D 模式：走统一的 AnimationMixer 入口；映射表是 Live2D 专用，这里直接用语义名
+  if (model.renderMode === '3d') {
+    const control = window.play3DMotion
+    if (control === undefined) {
+      console.warn('[actionRouter] 3D 动画器尚未就绪，跳过动作:', motion)
+      return
+    }
+    try {
+      const started = await control(motion)
+      if (!started) {
+        console.warn('[actionRouter] 3D 动作播放失败，已保持待机:', motion)
+      }
+    } catch (error: unknown) {
+      console.error('[actionRouter] 播放 3D 动作异常:', toMessage(error))
+    }
+    return
+  }
+
   const resolved = lookupMapped(model.motionMap, motion) ?? MOTION_FALLBACK
 
   const control = window.playLive2D
@@ -106,6 +126,10 @@ async function applyExpression(expression: string | undefined): Promise<void> {
   }
 
   const { model } = useAppStore.getState()
+  // 3D 表情/BlendShape 尚未接入，静默跳过，避免误报「Live2D 尚未就绪」
+  if (model.renderMode === '3d') {
+    return
+  }
   const resolved = lookupMapped(model.expressionMap, expression)
   if (resolved === null) {
     console.warn('[actionRouter] 表情映射缺失，跳过:', expression)
@@ -211,6 +235,8 @@ async function handleExpense(
   const amount = payload['amount']
   const rawDesc = payload['desc'] ?? payload['description'] ?? payload['note']
   const category = payload['category']
+  const categoryText =
+    typeof category === 'string' && category.trim().length > 0 ? category.trim() : '其他'
 
   const numericAmount =
     typeof amount === 'number'
@@ -228,7 +254,7 @@ async function handleExpense(
     const result = await window.electronAPI.dbOperation('add_expense', {
       amount: numericAmount,
       desc: typeof rawDesc === 'string' ? rawDesc : '',
-      category: typeof category === 'string' ? category : '其他',
+      category: categoryText,
     })
 
     if (!result.ok) {
@@ -250,6 +276,19 @@ async function handleExpense(
     const amountText = typeof savedAmount === 'number' ? savedAmount : numericAmount
     const descText = typeof savedDesc === 'string' && savedDesc.trim().length > 0 ? savedDesc : '一笔支出'
     addMessage(`📝 已记账：${descText} ${amountText}元`)
+
+    // 记账也写入长期记忆（Sprint 8.3）：以后用户问「我最近买了什么」时可以检索到。
+    // 动态 import 保证 memoryService 不进 actionRouter 所在的同步 chunk。
+    void import('@/core/memoryService')
+      .then(({ rememberText }) => {
+        rememberText(
+          `记账：${descText} ${String(amountText)} 元（${categoryText}）`,
+          'expense',
+        )
+      })
+      .catch((error: unknown) => {
+        console.warn('[actionRouter] 写入记账记忆失败:', toMessage(error))
+      })
   } catch (error: unknown) {
     addMessage(`⚠️ 记账失败：${toMessage(error)}`)
   }
@@ -272,6 +311,15 @@ export async function dispatchAction(
   // 2. 业务意图
   const actionType = response.action?.type ?? 'none'
   const action = response.action ?? { type: 'none' }
+
+  // Sprint 8.5：动作触发前广播给用户插件（fire-and-forget，返回值不再递归执行）
+  if (actionType !== 'none') {
+    void dispatchPluginEvent('onActionTriggered', {
+      type: actionType,
+      payload: action.payload ?? {},
+      text: response.text,
+    })
+  }
 
   switch (actionType) {
     case 'control_mqtt':

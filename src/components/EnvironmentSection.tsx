@@ -40,6 +40,18 @@ function formatTime(timestamp: number): string {
   })
 }
 
+function formatDateTime(timestamp: number): string {
+  if (timestamp <= 0) {
+    return '尚未触发过'
+  }
+  return new Date(timestamp).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
 /**
  * 环境感知面板（Sprint 10）。
  *
@@ -49,6 +61,11 @@ function formatTime(timestamp: number): string {
 export default function EnvironmentSection({ themeColor }: EnvironmentSectionProps): ReactElement {
   const environment = useAppStore((state) => state.environment)
   const updateEnvironment = useAppStore((state) => state.updateEnvironment)
+  const proactive = useAppStore((state) => state.proactive)
+  const updateProactive = useAppStore((state) => state.updateProactive)
+  const lastActiveInteractionTime = useAppStore(
+    (state) => state.lastActiveInteractionTime,
+  )
 
   const [refreshing, setRefreshing] = useState<boolean>(false)
   const [hint, setHint] = useState<string>('')
@@ -78,6 +95,21 @@ export default function EnvironmentSection({ themeColor }: EnvironmentSectionPro
     if (trimmed !== environment.city) {
       updateEnvironment({ city: trimmed })
     }
+  }
+
+  /** 主动问候开关（Sprint 8.3）：写入 Zustand 并同步给主进程心跳 */
+  const handleProactiveToggle = (): void => {
+    const next = !proactive.enabled
+    updateProactive({ enabled: next })
+    void window.electronAPI.syncHeartbeatState({
+      enabled: next,
+      lastInteractionAt: lastActiveInteractionTime,
+    })
+    setHint(
+      next
+        ? '已开启主动问候：闲置 2 小时、每天 9:00/22:00 或天气突变时会主动搭话，2 小时内最多一次'
+        : '已关闭主动问候，应用不会再主动发起对话',
+    )
   }
 
   const handleRefresh = async (): Promise<void> => {
@@ -135,6 +167,43 @@ export default function EnvironmentSection({ themeColor }: EnvironmentSectionPro
             />
           </button>
         </div>
+      </div>
+
+      {/* 主动问候开关（Sprint 8.3）：默认关闭，避免未经同意消耗 Token */}
+      <div className="rounded-2xl border border-white/60 bg-white/45 p-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-ink">开启主动问候</p>
+            <p className="mt-0.5 text-[10px] leading-relaxed text-ink-faint">
+              闲置 2 小时且窗口失焦、每天 9:00 / 22:00、或天气突然转雨雪时，
+              她会主动说一句关怀的话；2 小时内最多触发一次。
+            </p>
+            <p className="mt-1 text-[10px] text-ink-faint">
+              上次主动问候：{formatDateTime(lastActiveInteractionTime)}
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={proactive.enabled}
+            aria-label="开启主动问候"
+            onClick={handleProactiveToggle}
+            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+              proactive.enabled ? '' : 'bg-ink-faint/40'
+            }`}
+            style={proactive.enabled ? { backgroundColor: themeColor } : undefined}
+          >
+            <span
+              className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
+                proactive.enabled ? 'translate-x-[22px]' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
+        </div>
+        <p className="mt-2 text-[10px] leading-relaxed text-ink-faint">
+          主动问候只在已配置 API Key、且没有正在生成回复时发起；失败不会弹错，
+          也不会重复打扰。
+        </p>
       </div>
 
       <div className="space-y-1.5">

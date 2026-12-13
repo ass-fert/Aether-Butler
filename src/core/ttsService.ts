@@ -41,6 +41,8 @@ const VOICE_PREFERENCES: ReadonlyArray<RegExp> = [
 
 let cachedVoice: SpeechSynthesisVoice | null = null
 let voicesListenerBound = false
+/** 角色专属音色（SpeechSynthesisVoice.name）；空表示自动挑选 */
+let preferredVoiceName: string | null = null
 
 function getSynthesis(): SpeechSynthesis | null {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -77,6 +79,23 @@ function pickVoice(): SpeechSynthesisVoice | null {
   )
   const pool = chineseVoices.length > 0 ? chineseVoices : voices
 
+  // 角色音色优先：先精确匹配，再按名称包含匹配；不存在时回落到自动偏好
+  const preferred = preferredVoiceName
+  if (preferred !== null) {
+    const exact = voices.find((voice) => voice.name === preferred)
+    if (exact !== undefined) {
+      cachedVoice = exact
+      return exact
+    }
+    const fuzzy = voices.find((voice) =>
+      voice.name.toLowerCase().includes(preferred.toLowerCase()),
+    )
+    if (fuzzy !== undefined) {
+      cachedVoice = fuzzy
+      return fuzzy
+    }
+  }
+
   for (const pattern of VOICE_PREFERENCES) {
     const match = pool.find((voice) => pattern.test(voice.name))
     if (match !== undefined) {
@@ -87,6 +106,36 @@ function pickVoice(): SpeechSynthesisVoice | null {
 
   cachedVoice = pool[0] ?? null
   return cachedVoice
+}
+
+/** 设置当前角色的音色；传 null/空串恢复自动选择 */
+export function setPreferredVoice(name: string | null): void {
+  const next = typeof name === 'string' && name.trim().length > 0 ? name.trim() : null
+  if (preferredVoiceName === next) {
+    return
+  }
+  preferredVoiceName = next
+  cachedVoice = null
+  ensureVoicesListener()
+  pickVoice()
+}
+
+export function getPreferredVoice(): string | null {
+  return preferredVoiceName
+}
+
+export interface TtsVoiceOption {
+  name: string
+  lang: string
+}
+
+/** 设置面板/角色管理用：列出系统可用音色 */
+export function listTtsVoices(): TtsVoiceOption[] {
+  const synthesis = getSynthesis()
+  if (synthesis === null) {
+    return []
+  }
+  return synthesis.getVoices().map((voice) => ({ name: voice.name, lang: voice.lang }))
 }
 
 /** 把长句按逗号/空格拆成不超过 MAX_CHUNK_LENGTH 的段 */
@@ -297,14 +346,27 @@ class TtsMouthDriver {
   }
 
   private setMouth(value: number): void {
-    const control = typeof window === 'undefined' ? undefined : window.playLive2D
-    if (control === undefined) {
+    if (typeof window === 'undefined') {
       return
     }
-    try {
-      control.setMouthOpen(value)
-    } catch {
-      // Live2D 正在销毁等极端情况：口型失败不能影响 TTS 主流程
+
+    // 2D / 3D 共用同一份 TTS 音量：两个入口互不依赖，谁存在就驱动谁。
+    const live2d = window.playLive2D
+    if (live2d !== undefined) {
+      try {
+        live2d.setMouthOpen(value)
+      } catch {
+        // Live2D 正在销毁等极端情况：口型失败不能影响 TTS 主流程
+      }
+    }
+
+    const three = window.play3DMouthOpen
+    if (three !== undefined) {
+      try {
+        three(value)
+      } catch {
+        // 3D 模型未就绪 / expression 缺失：静默降级
+      }
     }
   }
 }

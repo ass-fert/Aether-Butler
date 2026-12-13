@@ -3,7 +3,13 @@ import { createJSONStorage, persist } from 'zustand/middleware'
 import type { PersistOptions } from 'zustand/middleware'
 import { DEFAULT_VOICE_LANGUAGE, DEFAULT_VOICE_MODEL_ID } from '../core/voiceModel'
 import { isSttEngineKind, type SttEngineKind } from '../core/voice.types'
-import { WEATHER_CONDITIONS, type WeatherCondition } from '../../shared/ipc'
+import { HAND_GESTURE_KINDS, type HandGestureKind } from '../core/gestureTypes'
+import {
+  WEATHER_CONDITIONS,
+  type MediaInfo,
+  type UpdateStatus,
+  type WeatherCondition,
+} from '../../shared/ipc'
 
 /**
  * 全局状态中枢（Sprint 2.1）
@@ -36,6 +42,25 @@ export interface InteractionConfig {
   dialogues: string[]
 }
 
+/** 音乐律动配置（Sprint 8.4）：系统媒体播放时让模型轻微摇摆 */
+export interface RhythmConfig {
+  enabled: boolean
+  /** 节拍速度，默认 100 BPM；UI 夹取 60~180 */
+  bpm: number
+  /** 用麦克风环境音调制摇摆幅度（额外占用麦克风，可被语音识别抢占） */
+  useMicrophone: boolean
+}
+
+/** 摄像头手势 → Live2D 动作映射（Sprint 8.4） */
+export interface GestureConfig {
+  enabled: boolean
+  /** 空字符串表示该手势不触发动作 */
+  motionMap: Record<HandGestureKind, string>
+}
+
+/** 渲染引擎：Live2D 或 Three.js（VRM / glTF） */
+export type RenderMode = 'live2d' | '3d'
+
 export interface Live2DConfig {
   /** 模型入口清单的相对路径，例如 '/models/Blue cat/Blue cat.model3.json' */
   path: string
@@ -47,6 +72,39 @@ export interface Live2DConfig {
   enableInteraction: boolean
   /** 部位/手势 ID → 动作 + 台词 */
   interactionMap: Record<string, InteractionConfig>
+  /** 音乐律动 */
+  rhythm: RhythmConfig
+  /** 摄像头手势映射 */
+  gestures: GestureConfig
+  /**
+   * 摄像头视线追踪（Sprint 15）。
+   * 默认关闭：只有用户显式打开时才申请摄像头权限。
+   * 打开后优先级最高，会独占模型视线并强制暂停鼠标跟随。
+   */
+  cameraTrack: boolean
+  /**
+   * 鼠标视线跟随。
+   * 默认开启；与 cameraTrack 独立控制。cameraTrack=true 时该开关在 UI 上禁用，
+   * 实际是否绑定 mousemove 由 Live2DCanvas 按「摄像头 > 鼠标 > 静止」的优先级决定。
+   */
+  mouseTrack: boolean
+  /**
+   * 当前渲染引擎。
+   * 2D 与 3D 画布互斥：App 只挂载其中一个，避免两套渲染循环同时吃 GPU。
+   */
+  renderMode: RenderMode
+  /**
+   * 3D 模型地址。
+   * - 内置模型：'/models3d/avatar.vrm'
+   * - 用户本地文件：app://local/media/<编码路径>
+   * - 也接受 http(s) 直链（需目标服务器允许跨域）
+   */
+  model3DPath: string
+  /**
+   * 3D 动作 FBX 地址。
+   * Idle 使用程序化呼吸动作；这里的 FBX 用于 Happy / TapHead 等一次性动作。
+   */
+  model3DAnimPath: string
 }
 
 /** 背景媒体的来源类型 */
@@ -152,6 +210,26 @@ export interface VoiceModelConfig {
   bargeIn: boolean
 }
 
+/**
+ * 主动问候配置（Sprint 8.3）。
+ * 默认关闭：主动拉起 AI 会消耗 Token，必须由用户明确开启。
+ */
+export interface ProactiveConfig {
+  enabled: boolean
+}
+
+/**
+ * 角色档案（Sprint 8.5）。
+ * 切换角色时把这三个字段（模型 / 人设 / 音色）一次性应用到当前运行时。
+ */
+export interface CharacterProfile {
+  name: string
+  modelPath: string
+  avatar: string
+  systemPrompt: string
+  voiceId: string
+}
+
 export interface AppState {
   ai: AiConfig
   model: Live2DConfig
@@ -159,6 +237,30 @@ export interface AppState {
   environment: EnvironmentConfig
   voice: VoiceConfig
   voiceModel: VoiceModelConfig
+  /** 主动问候开关 */
+  proactive: ProactiveConfig
+  /** 角色档案表；key 是稳定 id，切换时只改 currentCharacterId */
+  characters: Record<string, CharacterProfile>
+  currentCharacterId: string
+  /**
+   * 上次主动问候的时间戳（毫秒）。
+   * 持久化的意义：重启应用后 2 小时冷却仍然有效，不会一开机就被问候。
+   */
+  lastActiveInteractionTime: number
+  /**
+   * 前端最近错误日志缓存（Sprint 8.1）。
+   *
+   * 只放内存、不落盘：完整日志已经由主进程写进 userData/logs/renderer.log，
+   * 这份缓存的价值是「即使 IPC/主进程日志暂时不可用，设置面板也能看到最近一次崩溃」，
+   * 以及「导出诊断日志」时把界面侧上下文一并带上。
+   */
+  logs: string[]
+  /** 自动更新状态；由主进程 update:status 推送驱动，不持久化 */
+  updateStatus: UpdateStatus
+  /** 已发现 / 已下载的新版本号；无更新时为 null */
+  updateVersion: string | null
+  /** 当前 Windows 系统媒体（Sprint 8.4）；瞬态，不落盘 */
+  currentMedia: MediaInfo
   /** 天气建议 Toast；瞬态，不落盘 */
   weatherSuggestion: WeatherSuggestion | null
   /** 财务图表面板开关；瞬态 */
@@ -175,18 +277,49 @@ export interface AppState {
   setExpensePanelOpen: (open: boolean) => void
   /** 打开面板并强制刷新（AI show_expenses 用） */
   openExpensePanel: () => void
+  /** 追加一条前端日志（自动截断长度与总条数） */
+  appendLog: (line: string) => void
+  /** 清空前端日志缓存（不影响主进程已落盘的文件） */
+  clearLogs: () => void
+  /** 更新自动更新状态；version 省略时保留上一次的版本号 */
+  setUpdateStatus: (status: UpdateStatus, version?: string | null) => void
+  setCurrentMedia: (media: MediaInfo) => void
+  updateProactive: (payload: Partial<AppState['proactive']>) => void
+  /** 记录一次主动问候；不传时间戳时用当前时间 */
+  markActiveInteraction: (at?: number) => void
+  /** 新增角色（不自动切换；由调用方再 switchCharacter） */
+  addCharacter: (id: string, profile: CharacterProfile) => void
+  /** 编辑角色；若编辑的是当前角色，同步 ai.prompt / model.path */
+  updateCharacter: (id: string, patch: Partial<CharacterProfile>) => void
+  /** 删除角色；至少保留一个，删当前角色时自动切到第一个 */
+  deleteCharacter: (id: string) => void
+  /** 切换角色：应用模型、人设；TTS 音色由 App 监听 currentCharacterId 应用 */
+  switchCharacter: (id: string) => void
 }
 
 /** 需要落盘的部分：泛型显式声明，避免 persist 的 U 推断跑偏 */
 export type PersistedAppState = Pick<
   AppState,
-  'ai' | 'model' | 'layout' | 'environment' | 'voiceModel'
+  | 'ai'
+  | 'model'
+  | 'layout'
+  | 'environment'
+  | 'voiceModel'
+  | 'proactive'
+  | 'lastActiveInteractionTime'
+  | 'characters'
+  | 'currentCharacterId'
 >
 
 export const PERSIST_KEY = 'ai-butler-storage'
 
 /** 存储结构版本号：v2 起 layout.particle 取代旧的 layout.particleEffect */
 const PERSIST_VERSION = 2
+
+/** 前端日志缓存上限：够覆盖一次崩溃前后的关键信息即可 */
+const MAX_CACHED_LOGS = 200
+/** 单条日志长度上限：一条 React 组件栈可能上千字符，不能让内存被日志吃掉 */
+const MAX_CACHED_LOG_LENGTH = 4_000
 
 /**
  * 默认人设。
@@ -232,12 +365,46 @@ const DEFAULT_INTERACTION_MAP: Record<string, InteractionConfig> = {
   SwipeRight: { motion: '', dialogues: [] },
 }
 
+const DEFAULT_RHYTHM: RhythmConfig = {
+  enabled: true,
+  bpm: 100,
+  useMicrophone: false,
+}
+
+const DEFAULT_GESTURES: GestureConfig = {
+  enabled: true,
+  motionMap: {
+    victory: 'Happy',
+    thumbs_up: 'Confident',
+    open_palm: 'Surprised',
+  },
+}
+
 const DEFAULT_MODEL: Live2DConfig = {
   path: '',
   motionMap: { ...DEFAULT_MOTION_MAP },
   expressionMap: { ...DEFAULT_EXPRESSION_MAP },
   enableInteraction: true,
   interactionMap: { ...DEFAULT_INTERACTION_MAP },
+  rhythm: { ...DEFAULT_RHYTHM },
+  gestures: { ...DEFAULT_GESTURES, motionMap: { ...DEFAULT_GESTURES.motionMap } },
+  // 隐私优先：默认不碰摄像头，等用户明确打开开关
+  cameraTrack: false,
+  mouseTrack: true,
+  renderMode: 'live2d',
+  // 随安装包内置的测试模型；文件不存在时 ThreeCanvas 会显示红色错误提示而不是白屏
+  model3DPath: '/models3d/avatar.vrm',
+  model3DAnimPath: '/models3d/anims/left-block.fbx',
+}
+
+export const DEFAULT_CHARACTER_ID = 'default'
+
+const DEFAULT_CHARACTER: CharacterProfile = {
+  name: 'AI 管家',
+  modelPath: DEFAULT_MODEL.path,
+  avatar: '',
+  systemPrompt: DEFAULT_PROMPT,
+  voiceId: '',
 }
 
 const DEFAULT_PARTICLE: ParticleConfig = {
@@ -288,12 +455,33 @@ const DEFAULT_VOICE_MODEL: VoiceModelConfig = {
   bargeIn: true,
 }
 
+const DEFAULT_PROACTIVE: ProactiveConfig = {
+  enabled: false,
+}
+
+/** 系统媒体的安全默认值：非 Windows / 无会话时 UI 直接隐藏媒体条 */
+export const EMPTY_MEDIA_INFO: MediaInfo = {
+  available: false,
+  supported: false,
+  title: '',
+  artist: '',
+  album: '',
+  isPlaying: false,
+  playbackStatus: 'unknown',
+  sourceAppId: '',
+  updatedAt: 0,
+}
+
 const INITIAL_STATE: PersistedAppState = {
   ai: { ...DEFAULT_AI },
   model: { ...DEFAULT_MODEL },
   layout: { ...DEFAULT_LAYOUT },
   environment: { ...DEFAULT_ENVIRONMENT },
   voiceModel: { ...DEFAULT_VOICE_MODEL },
+  proactive: { ...DEFAULT_PROACTIVE },
+  lastActiveInteractionTime: 0,
+  characters: { [DEFAULT_CHARACTER_ID]: { ...DEFAULT_CHARACTER } },
+  currentCharacterId: DEFAULT_CHARACTER_ID,
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -390,6 +578,49 @@ function mergeInteractionMap(persisted: unknown): Record<string, InteractionConf
   return result
 }
 
+function mergeRhythm(persisted: unknown): RhythmConfig {
+  if (!isRecord(persisted)) {
+    return { ...DEFAULT_RHYTHM }
+  }
+  return {
+    enabled:
+      typeof persisted['enabled'] === 'boolean' ? persisted['enabled'] : DEFAULT_RHYTHM.enabled,
+    bpm: Math.round(
+      clampNumber(pickFiniteNumber(persisted['bpm'], DEFAULT_RHYTHM.bpm), 60, 180),
+    ),
+    useMicrophone:
+      typeof persisted['useMicrophone'] === 'boolean'
+        ? persisted['useMicrophone']
+        : DEFAULT_RHYTHM.useMicrophone,
+  }
+}
+
+/** 手势映射：允许空字符串（用户显式关闭某个手势），缺字段才回落默认值 */
+function mergeGestureMotionMap(persisted: unknown): Record<HandGestureKind, string> {
+  const result: Record<HandGestureKind, string> = { ...DEFAULT_GESTURES.motionMap }
+  if (!isRecord(persisted)) {
+    return result
+  }
+  for (const kind of HAND_GESTURE_KINDS) {
+    const value = persisted[kind]
+    if (typeof value === 'string') {
+      result[kind] = value.trim().slice(0, 80)
+    }
+  }
+  return result
+}
+
+function mergeGestures(persisted: unknown): GestureConfig {
+  if (!isRecord(persisted)) {
+    return { ...DEFAULT_GESTURES, motionMap: { ...DEFAULT_GESTURES.motionMap } }
+  }
+  return {
+    enabled:
+      typeof persisted['enabled'] === 'boolean' ? persisted['enabled'] : DEFAULT_GESTURES.enabled,
+    motionMap: mergeGestureMotionMap(persisted['motionMap']),
+  }
+}
+
 function mergeModel(persisted: unknown): Live2DConfig {
   if (!isRecord(persisted)) {
     return {
@@ -397,6 +628,8 @@ function mergeModel(persisted: unknown): Live2DConfig {
       motionMap: { ...DEFAULT_MOTION_MAP },
       expressionMap: { ...DEFAULT_EXPRESSION_MAP },
       interactionMap: cloneDefaultInteractionMap(),
+      rhythm: { ...DEFAULT_RHYTHM },
+      gestures: { ...DEFAULT_GESTURES, motionMap: { ...DEFAULT_GESTURES.motionMap } },
     }
   }
   return {
@@ -409,6 +642,28 @@ function mergeModel(persisted: unknown): Live2DConfig {
         ? persisted['enableInteraction']
         : DEFAULT_MODEL.enableInteraction,
     interactionMap: mergeInteractionMap(persisted['interactionMap']),
+    // 旧存档没有这两个块：回落「律动开、手势开、麦克风关、默认动作映射」
+    rhythm: mergeRhythm(persisted['rhythm']),
+    gestures: mergeGestures(persisted['gestures']),
+    // 旧存档没有这两个字段：回落到默认值（摄像头关、鼠标开），不能让 undefined 进 UI
+    cameraTrack:
+      typeof persisted['cameraTrack'] === 'boolean'
+        ? persisted['cameraTrack']
+        : DEFAULT_MODEL.cameraTrack,
+    mouseTrack:
+      typeof persisted['mouseTrack'] === 'boolean'
+        ? persisted['mouseTrack']
+        : DEFAULT_MODEL.mouseTrack,
+    // 旧存档没有这两个字段：renderMode 回落 live2d，3D 路径回落内置模型
+    renderMode: persisted['renderMode'] === '3d' ? '3d' : DEFAULT_MODEL.renderMode,
+    model3DPath:
+      typeof persisted['model3DPath'] === 'string'
+        ? persisted['model3DPath'].trim().slice(0, 2048)
+        : DEFAULT_MODEL.model3DPath,
+    model3DAnimPath:
+      typeof persisted['model3DAnimPath'] === 'string'
+        ? persisted['model3DAnimPath'].trim().slice(0, 2048)
+        : DEFAULT_MODEL.model3DAnimPath,
   }
 }
 
@@ -564,6 +819,99 @@ function mergeVoiceModel(persisted: unknown): VoiceModelConfig {
   }
 }
 
+/** 主动问候配置：只认布尔值，旧存档没有该块时回落默认关闭 */
+function mergeProactive(persisted: unknown): ProactiveConfig {
+  if (!isRecord(persisted)) {
+    return { ...DEFAULT_PROACTIVE }
+  }
+  return {
+    enabled:
+      typeof persisted['enabled'] === 'boolean'
+        ? persisted['enabled']
+        : DEFAULT_PROACTIVE.enabled,
+  }
+}
+
+function mergeCharacterProfile(
+  persisted: unknown,
+  fallback: CharacterProfile,
+): CharacterProfile {
+  if (!isRecord(persisted)) {
+    return { ...fallback }
+  }
+  const text = (key: string, defaultValue: string, max: number): string => {
+    const value = persisted[key]
+    return typeof value === 'string' ? value.trim().slice(0, max) : defaultValue
+  }
+  return {
+    name: text('name', fallback.name, 40) || fallback.name,
+    modelPath: text('modelPath', fallback.modelPath, 2048),
+    avatar: text('avatar', fallback.avatar, 2048),
+    systemPrompt: text('systemPrompt', fallback.systemPrompt, 8_000),
+    voiceId: text('voiceId', fallback.voiceId, 200),
+  }
+}
+
+/** 角色档案表：旧存档没有该块时，用当前 ai.prompt / model.path 生成默认角色 */
+function mergeCharacters(
+  persisted: unknown,
+  fallbackPrompt: string,
+  fallbackModelPath: string,
+): Record<string, CharacterProfile> {
+  const fallback: CharacterProfile = {
+    ...DEFAULT_CHARACTER,
+    systemPrompt: fallbackPrompt,
+    modelPath: fallbackModelPath,
+  }
+
+  if (!isRecord(persisted)) {
+    return { [DEFAULT_CHARACTER_ID]: fallback }
+  }
+
+  const result: Record<string, CharacterProfile> = {}
+  for (const [id, profile] of Object.entries(persisted)) {
+    if (
+      id.length === 0 ||
+      id.length > 80 ||
+      id === '__proto__' ||
+      id === 'constructor' ||
+      id === 'prototype'
+    ) {
+      continue
+    }
+    result[id] = mergeCharacterProfile(profile, fallback)
+  }
+
+  if (Object.keys(result).length === 0) {
+    return { [DEFAULT_CHARACTER_ID]: fallback }
+  }
+  return result
+}
+
+function resolveCharacterId(
+  persisted: unknown,
+  characters: Record<string, CharacterProfile>,
+): string {
+  if (typeof persisted === 'string' && characters[persisted] !== undefined) {
+    return persisted
+  }
+  return Object.keys(characters)[0] ?? DEFAULT_CHARACTER_ID
+}
+
+function withActiveCharacterPatch(
+  state: AppState,
+  patch: Partial<CharacterProfile>,
+): Record<string, CharacterProfile> {
+  const current = state.characters[state.currentCharacterId]
+  if (current === undefined) {
+    return state.characters
+  }
+  return {
+    ...state.characters,
+    [state.currentCharacterId]: { ...current, ...patch },
+  }
+}
+
 /**
  * v1 → v2：把扁平的 layout.particleEffect 迁移进 layout.particle。
  *
@@ -611,18 +959,35 @@ const persistOptions: PersistOptions<AppState, PersistedAppState> = {
     layout: state.layout,
     environment: state.environment,
     voiceModel: state.voiceModel,
+    proactive: state.proactive,
+    lastActiveInteractionTime: state.lastActiveInteractionTime,
+    characters: state.characters,
+    currentCharacterId: state.currentCharacterId,
   }),
   // 默认的 merge 是浅合并：一旦以后给某个分块加字段，旧存档会缺字段。
   // 这里改为逐块深合并 + 逐字段校验，旧存档缺什么就补默认值。
   merge: (persistedState: unknown, currentState: AppState): AppState => {
     const persisted: Record<string, unknown> = isRecord(persistedState) ? persistedState : {}
+    const ai = mergeAi(persisted['ai'])
+    const model = mergeModel(persisted['model'])
+    const characters = mergeCharacters(persisted['characters'], ai.prompt, model.path)
+    const currentCharacterId = resolveCharacterId(persisted['currentCharacterId'], characters)
+    const activeCharacter = characters[currentCharacterId] ?? DEFAULT_CHARACTER
     return {
       ...currentState,
-      ai: mergeAi(persisted['ai']),
-      model: mergeModel(persisted['model']),
+      // 当前角色是模型 / 人设的唯一权威来源，避免两者在旧存档里不一致
+      ai: { ...ai, prompt: activeCharacter.systemPrompt },
+      model: { ...model, path: activeCharacter.modelPath },
       layout: mergeLayout(persisted['layout']),
       environment: mergeEnvironment(persisted['environment']),
       voiceModel: mergeVoiceModel(persisted['voiceModel']),
+      proactive: mergeProactive(persisted['proactive']),
+      lastActiveInteractionTime: Math.max(
+        0,
+        pickFiniteNumber(persisted['lastActiveInteractionTime'], 0),
+      ),
+      characters,
+      currentCharacterId,
     }
   },
 }
@@ -632,16 +997,30 @@ export const useAppStore = create<AppState>()(
     (set) => ({
       ...INITIAL_STATE,
       voice: { ...DEFAULT_VOICE },
+      logs: [],
+      updateStatus: 'idle',
+      updateVersion: null,
+      currentMedia: { ...EMPTY_MEDIA_INFO },
       weatherSuggestion: null,
       expensePanelOpen: false,
       expensePanelRefreshKey: 0,
       updateAi: (payload) =>
         set((state) => ({
           ai: { ...state.ai, ...payload },
+          // 人设是角色档案的一部分：在 AI 设置里改 Prompt 时同步当前角色
+          characters:
+            typeof payload.prompt === 'string'
+              ? withActiveCharacterPatch(state, { systemPrompt: payload.prompt })
+              : state.characters,
         })),
       updateModel: (payload) =>
         set((state) => ({
           model: { ...state.model, ...payload },
+          // 模型路径也是角色档案的一部分：导入/切换模型时同步当前角色
+          characters:
+            typeof payload.path === 'string'
+              ? withActiveCharacterPatch(state, { modelPath: payload.path })
+              : state.characters,
         })),
       updateLayout: (payload) =>
         set((state) => ({
@@ -666,6 +1045,98 @@ export const useAppStore = create<AppState>()(
           expensePanelOpen: true,
           expensePanelRefreshKey: state.expensePanelRefreshKey + 1,
         })),
+      appendLog: (line) =>
+        set((state) => {
+          const normalized = line.trim().slice(0, MAX_CACHED_LOG_LENGTH)
+          if (normalized.length === 0) {
+            // 空日志不制造新引用，避免无意义的重渲染
+            return state
+          }
+          // 显式队列语义：超过上限就把最旧的 shift 掉。
+          // 只 push 不裁剪会让长期运行的应用积累上万条错误文本（内存泄漏）。
+          const nextLogs = [...state.logs, normalized]
+          while (nextLogs.length > MAX_CACHED_LOGS) {
+            nextLogs.shift()
+          }
+          return { logs: nextLogs }
+        }),
+      clearLogs: () => set({ logs: [] }),
+      setUpdateStatus: (status, version) =>
+        set((state) => ({
+          updateStatus: status,
+          updateVersion: version === undefined ? state.updateVersion : version,
+        })),
+      setCurrentMedia: (media) => set({ currentMedia: media }),
+      updateProactive: (payload) =>
+        set((state) => ({
+          proactive: { ...state.proactive, ...payload },
+        })),
+      markActiveInteraction: (at = Date.now()) =>
+        set({
+          lastActiveInteractionTime: Math.max(0, Math.trunc(at)),
+        }),
+      addCharacter: (id, profile) =>
+        set((state) => {
+          if (id.length === 0 || state.characters[id] !== undefined) {
+            return state
+          }
+          return { characters: { ...state.characters, [id]: profile } }
+        }),
+      updateCharacter: (id, patch) =>
+        set((state) => {
+          const current = state.characters[id]
+          if (current === undefined) {
+            return state
+          }
+          const nextProfile: CharacterProfile = { ...current, ...patch }
+          const characters = { ...state.characters, [id]: nextProfile }
+          if (id !== state.currentCharacterId) {
+            return { characters }
+          }
+          return {
+            characters,
+            ai:
+              patch.systemPrompt === undefined
+                ? state.ai
+                : { ...state.ai, prompt: nextProfile.systemPrompt },
+            model:
+              patch.modelPath === undefined
+                ? state.model
+                : { ...state.model, path: nextProfile.modelPath },
+          }
+        }),
+      deleteCharacter: (id) =>
+        set((state) => {
+          const ids = Object.keys(state.characters)
+          if (!ids.includes(id) || ids.length <= 1) {
+            return state
+          }
+          const characters = { ...state.characters }
+          delete characters[id]
+          if (state.currentCharacterId !== id) {
+            return { characters }
+          }
+          const nextId = Object.keys(characters)[0] ?? DEFAULT_CHARACTER_ID
+          const nextProfile = characters[nextId] ?? DEFAULT_CHARACTER
+          return {
+            characters,
+            currentCharacterId: nextId,
+            ai: { ...state.ai, prompt: nextProfile.systemPrompt },
+            model: { ...state.model, path: nextProfile.modelPath },
+          }
+        }),
+      switchCharacter: (id) =>
+        set((state) => {
+          const profile = state.characters[id]
+          if (profile === undefined) {
+            return state
+          }
+          return {
+            currentCharacterId: id,
+            ai: { ...state.ai, prompt: profile.systemPrompt },
+            model: { ...state.model, path: profile.modelPath },
+          }
+        }),
     }),
     persistOptions,
   ),

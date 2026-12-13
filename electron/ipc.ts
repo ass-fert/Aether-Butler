@@ -32,6 +32,13 @@ import {
   saveMqttConfig,
   validateBrokerUrl,
 } from './mqttService'
+import { registerLoggerIpc } from './logger'
+import { registerUpdaterIpc } from './updater'
+import { registerHeartbeatIpc } from './heartbeat'
+import { registerMemoryIpc } from './memoryStore'
+import { registerMediaIpc } from './mediaSession'
+import { registerPluginIpc } from './plugins'
+import { registerLanIpc } from './lanRemote'
 
 /**
  * IPC 注册（Sprint 6.1）。
@@ -125,6 +132,16 @@ function isDbAction(value: unknown): value is DbAction {
 }
 
 export function registerIpcHandlers(): void {
+  // 日志与自动更新各自把「主进程能力 + IPC」收在一个模块里，
+  // 这里只负责在窗口创建前统一调用，避免忘了注册某条通道
+  registerLoggerIpc()
+  registerUpdaterIpc()
+  registerHeartbeatIpc()
+  registerMemoryIpc()
+  registerMediaIpc()
+  registerPluginIpc()
+  registerLanIpc()
+
   // 读取配置：密码以 '***' 返回，渲染进程永远拿不到明文
   ipcMain.handle(IPC_CHANNELS.mqttGetConfig, () => getMaskedConfig())
 
