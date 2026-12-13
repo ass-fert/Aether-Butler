@@ -1,6 +1,7 @@
 import { ImagePlus, Plus, Trash2, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { ChangeEvent, ReactElement } from 'react'
+import { useDebouncedField } from '@/hooks/useDebouncedValue'
 import { listTtsVoices, type TtsVoiceOption } from '@/core/ttsService'
 import { useAppStore } from '@/store/useAppStore'
 import type { CharacterProfile } from '@/store/useAppStore'
@@ -17,6 +18,73 @@ const INPUT_CLASS =
 
 function createCharacterId(): string {
   return `char-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+}
+
+interface DebouncedTextFieldProps {
+  id: string
+  value: string
+  onCommit: (next: string) => void
+  placeholder?: string
+  className: string
+  maxLength?: number
+  multiline?: boolean
+  rows?: number
+  spellCheck?: boolean
+}
+
+/**
+ * 角色档案里的文本字段。
+ *
+ * 角色名 / 模型路径 / 人设都直接导致 store.model.path 或 ai.prompt 变化，
+ * 后者会让画布重建模型。这里统一 300ms 防抖，避免每敲一个字符就重载模型。
+ */
+function DebouncedTextField({
+  id,
+  value,
+  onCommit,
+  placeholder,
+  className,
+  maxLength,
+  multiline = false,
+  rows = 5,
+  spellCheck = false,
+}: DebouncedTextFieldProps): ReactElement {
+  const field = useDebouncedField<string>(value, (next) => {
+    onCommit(maxLength === undefined ? next : next.slice(0, maxLength))
+  })
+
+  if (multiline) {
+    return (
+      <textarea
+        id={id}
+        value={field.value}
+        onChange={(event) => {
+          field.setValue(event.target.value)
+        }}
+        onBlur={field.flush}
+        rows={rows}
+        placeholder={placeholder}
+        spellCheck={spellCheck}
+        className={className}
+      />
+    )
+  }
+
+  return (
+    <input
+      id={id}
+      type="text"
+      value={field.value}
+      onChange={(event) => {
+        field.setValue(event.target.value)
+      }}
+      onBlur={field.flush}
+      placeholder={placeholder}
+      spellCheck={spellCheck}
+      maxLength={maxLength}
+      className={className}
+    />
+  )
 }
 
 /**
@@ -193,14 +261,14 @@ export default function CharacterSection({
               <label htmlFor={`character-name-${id}`} className={LABEL_CLASS}>
                 角色名
               </label>
-              <input
+              <DebouncedTextField
                 id={`character-name-${id}`}
-                type="text"
                 value={profile.name}
-                onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                  updateCharacter(id, { name: event.target.value.slice(0, 40) })
+                onCommit={(next) => {
+                  updateCharacter(id, { name: next.slice(0, 40) })
                 }}
                 placeholder="例如：小春"
+                maxLength={40}
                 className={INPUT_CLASS}
               />
             </div>
@@ -209,15 +277,13 @@ export default function CharacterSection({
               <label htmlFor={`character-model-${id}`} className={LABEL_CLASS}>
                 模型路径
               </label>
-              <input
+              <DebouncedTextField
                 id={`character-model-${id}`}
-                type="text"
                 value={profile.modelPath}
-                onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                  updateCharacter(id, { modelPath: event.target.value })
+                onCommit={(next) => {
+                  updateCharacter(id, { modelPath: next })
                 }}
                 placeholder="/models/Blue cat/Blue cat.model3.json（留空用默认）"
-                spellCheck={false}
                 className={`${INPUT_CLASS} font-mono text-xs`}
               />
             </div>
@@ -227,15 +293,13 @@ export default function CharacterSection({
                 头像
               </label>
               <div className="flex gap-2">
-                <input
+                <DebouncedTextField
                   id={`character-avatar-${id}`}
-                  type="text"
                   value={profile.avatar}
-                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                    updateCharacter(id, { avatar: event.target.value })
+                  onCommit={(next) => {
+                    updateCharacter(id, { avatar: next })
                   }}
                   placeholder="图片 URL 或 app:// 本地路径"
-                  spellCheck={false}
                   className={`${INPUT_CLASS} min-w-0 flex-1 font-mono text-xs`}
                 />
                 <button
@@ -279,14 +343,16 @@ export default function CharacterSection({
               <label htmlFor={`character-prompt-${id}`} className={LABEL_CLASS}>
                 专属人设
               </label>
-              <textarea
+              <DebouncedTextField
                 id={`character-prompt-${id}`}
                 value={profile.systemPrompt}
-                onChange={(event: ChangeEvent<HTMLTextAreaElement>) => {
-                  updateCharacter(id, { systemPrompt: event.target.value.slice(0, 8_000) })
+                onCommit={(next) => {
+                  updateCharacter(id, { systemPrompt: next.slice(0, 8_000) })
                 }}
-                rows={5}
                 placeholder="只写性格与说话方式；JSON 输出协议由程序自动追加"
+                maxLength={8_000}
+                multiline
+                rows={5}
                 className={`${INPUT_CLASS} resize-none leading-relaxed`}
               />
             </div>

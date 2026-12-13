@@ -443,7 +443,8 @@ export default function Live2DCanvas({
       }
       lastGestureAtRef.current = now
 
-      const motion = state.model.gestures.motionMap[event.kind].trim()
+      // 手势映射是用户可编辑的动态表：键可能已被删除，不能假设一定存在
+      const motion = state.model.gestures.motionMap[event.kind]?.trim() ?? ''
       if (motion.length > 0) {
         const control = window.playLive2D
         if (control !== undefined) {

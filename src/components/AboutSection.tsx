@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
+import { HighlightField } from '@/components/settings/SettingsSearchContext'
 import { applyUpdateEvent } from '@/core/updateStatus'
 import { useAppStore } from '@/store/useAppStore'
 import type {
@@ -223,7 +224,8 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
   return (
     <div className="space-y-4">
       {/* ================= 应用信息 ================= */}
-      <section className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
+      <HighlightField fieldId="about-version">
+        <section className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
         <div className="flex items-center gap-3">
           <span
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl shadow-card"
@@ -269,10 +271,12 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
             </div>
           </dl>
         )}
-      </section>
+        </section>
+      </HighlightField>
 
       {/* ================= 自动更新 ================= */}
-      <section className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
+      <HighlightField fieldId="about-update">
+        <section className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-ink">
@@ -378,10 +382,12 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
             当前是开发模式：更新检查只会返回提示，打包安装后才会真正请求 GitHub Releases。
           </p>
         ) : null}
-      </section>
+        </section>
+      </HighlightField>
 
       {/* ================= 诊断日志 ================= */}
-      <section className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
+      <HighlightField fieldId="about-logs">
+        <section className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-ink">
@@ -447,7 +453,8 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
             清空缓存
           </button>
         </div>
-      </section>
+        </section>
+      </HighlightField>
 
       {/* ================= 操作结果提示 ================= */}
       {notice !== null ? (

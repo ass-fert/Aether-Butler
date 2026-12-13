@@ -2,6 +2,7 @@ import { Copy, Loader2, QrCode, Smartphone, Wifi } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { LanRemoteStatus } from '../../shared/ipc'
+import { HighlightField } from '@/components/settings/SettingsSearchContext'
 
 export interface LanRemoteSectionProps {
   themeColor: string
@@ -91,7 +92,8 @@ export default function LanRemoteSection({
 
   return (
     <div className="space-y-3">
-      <section className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
+      <HighlightField fieldId="lan-server">
+        <section className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-ink">
@@ -145,11 +147,13 @@ export default function LanRemoteSection({
             {hint}
           </p>
         ) : null}
-      </section>
+        </section>
+      </HighlightField>
 
       {status.running ? (
         <>
-          <section className="space-y-2 rounded-2xl border border-white/60 bg-white/40 p-3.5">
+          <HighlightField fieldId="lan-server">
+            <section className="space-y-2 rounded-2xl border border-white/60 bg-white/40 p-3.5">
             <div className="flex items-center gap-1.5">
               <Wifi className="h-3.5 w-3.5 text-ink-soft" strokeWidth={2} />
               <p className="text-[11px] font-medium tracking-wider text-ink-soft">连接地址</p>
@@ -190,9 +194,11 @@ export default function LanRemoteSection({
                 {status.token ?? '—'}
               </p>
             </div>
-          </section>
+            </section>
+          </HighlightField>
 
-          <section className="space-y-2 rounded-2xl border border-white/60 bg-white/40 p-3.5">
+          <HighlightField fieldId="lan-qr">
+            <section className="space-y-2 rounded-2xl border border-white/60 bg-white/40 p-3.5">
             <div className="flex items-center gap-1.5">
               <QrCode className="h-3.5 w-3.5 text-ink-soft" strokeWidth={2} />
               <p className="text-[11px] font-medium tracking-wider text-ink-soft">手机扫码连接</p>
@@ -217,7 +223,8 @@ export default function LanRemoteSection({
               并断开。请勿把二维码截图发到公共网络。首次开启时 Windows
               可能弹出防火墙提示，请允许“专用网络”访问。
             </p>
-          </section>
+            </section>
+          </HighlightField>
         </>
       ) : (
         <section className="rounded-2xl border border-white/60 bg-white/40 p-3.5">

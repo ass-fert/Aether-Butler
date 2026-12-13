@@ -1,0 +1,375 @@
+import {
+  Bot,
+  Cloud,
+  Info,
+  Link as LinkIcon,
+  Mic,
+  Palette,
+  Puzzle,
+  Smartphone,
+  User,
+  type LucideIcon,
+} from 'lucide-react'
+
+/**
+ * 设置面板的导航与搜索元数据。
+ *
+ * 这里刻意把「分类 / 分组 / 字段关键词」抽成纯数据：
+ * 1. 侧边导航、搜索过滤、字段高亮三处共用同一份真相，不会各写一套；
+ * 2. 新增设置项时只需要在 fields 里补一行，搜索立刻可用；
+ * 3. 不包含任何 React 组件状态，放在模块顶层只会被创建一次。
+ */
+
+export type SettingsTabId =
+  | 'ai'
+  | 'characters'
+  | 'visual'
+  | 'voice'
+  | 'environment'
+  | 'services'
+  | 'lan'
+  | 'plugins'
+  | 'about'
+
+export type SettingsGroupId = 'basic' | 'perception' | 'system' | 'about'
+
+export interface SettingsFieldMeta {
+  /** 与组件里 <SettingField fieldId="…" /> 的取值一一对应 */
+  id: string
+  /** 给用户看的中文名；搜索结果里直接展示 */
+  label: string
+  /** 额外检索词：英文名、别名、常见叫法 */
+  keywords: readonly string[]
+}
+
+export interface SettingsCategoryMeta {
+  id: SettingsTabId
+  label: string
+  /** 内容区标题下方的一句说明 */
+  description: string
+  icon: LucideIcon
+  keywords: readonly string[]
+  fields: readonly SettingsFieldMeta[]
+}
+
+export interface SettingsGroupMeta {
+  id: SettingsGroupId
+  label: string
+  items: readonly SettingsTabId[]
+}
+
+export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
+  {
+    id: 'basic',
+    label: '基础设定',
+    items: ['ai', 'characters', 'visual'],
+  },
+  {
+    id: 'perception',
+    label: '交互感知',
+    items: ['voice', 'environment'],
+  },
+  {
+    id: 'system',
+    label: '系统与生态',
+    items: ['services', 'lan', 'plugins'],
+  },
+  {
+    id: 'about',
+    label: '关于',
+    items: ['about'],
+  },
+]
+
+export const SETTINGS_CATEGORIES: Record<SettingsTabId, SettingsCategoryMeta> = {
+  ai: {
+    id: 'ai',
+    label: 'AI 引擎',
+    description: '连接大模型服务，配置 API、模型与人格基线',
+    icon: Bot,
+    keywords: ['AI', 'API', '大模型', '引擎', 'DeepSeek', 'OpenAI', '温度', '人设', '密钥'],
+    fields: [
+      {
+        id: 'ai-base-url',
+        label: 'API 地址',
+        keywords: ['API', '地址', 'Base URL', '接口', 'endpoint', '服务地址'],
+      },
+      {
+        id: 'ai-api-key',
+        label: 'API Key',
+        keywords: ['API Key', '密钥', 'Key', 'Token', '凭据', '鉴权'],
+      },
+      {
+        id: 'ai-model',
+        label: '模型名称',
+        keywords: ['模型', 'model', 'deepseek-chat', 'deepseek-reasoner'],
+      },
+      {
+        id: 'ai-temperature',
+        label: '温度',
+        keywords: ['温度', 'temperature', '随机', '发散', '保守'],
+      },
+      {
+        id: 'ai-prompt',
+        label: '系统人设',
+        keywords: ['人设', 'Prompt', '提示词', '系统提示', '性格', '说话方式'],
+      },
+    ],
+  },
+  characters: {
+    id: 'characters',
+    label: '角色与模型',
+    description: '管理角色档案、Live2D 模型库与动作 / 互动映射',
+    icon: User,
+    keywords: ['角色', '模型', 'Live2D', 'VRM', '动作', '表情', '映射', '互动'],
+    fields: [
+      {
+        id: 'character-list',
+        label: '角色列表',
+        keywords: ['角色', '人物', '切换', '添加', '删除', '档案', '头像'],
+      },
+      {
+        id: 'character-model-path',
+        label: '角色模型路径',
+        keywords: ['模型路径', '路径', 'model3.json', '角色模型'],
+      },
+      {
+        id: 'model-library',
+        label: '模型库',
+        keywords: ['模型库', '导入', 'zip', 'rar', '模型包', '扫描'],
+      },
+      {
+        id: 'motion-map',
+        label: '动作映射',
+        keywords: ['动作映射', '动作', 'Happy', 'Sad', 'Thinking', 'motion'],
+      },
+      {
+        id: 'expression-map',
+        label: '表情映射',
+        keywords: ['表情映射', '表情', 'exp3', 'smile', 'happy', 'sad'],
+      },
+      {
+        id: 'interaction-map',
+        label: '点击互动',
+        keywords: ['点击互动', '点触', '互动', '滑动', '台词', 'HitArea', 'Swipe'],
+      },
+      {
+        id: 'gesture-map',
+        label: '手势映射',
+        keywords: ['手势', '手势映射', '摄像头', 'victory', 'thumbs_up', 'open_palm'],
+      },
+      {
+        id: 'rhythm-map',
+        label: '音乐律动',
+        keywords: ['音乐律动', 'BPM', '节拍', '摇摆', '媒体'],
+      },
+    ],
+  },
+  visual: {
+    id: 'visual',
+    label: '界面与视觉',
+    description: '渲染引擎、布局比例、主题色、背景与粒子氛围',
+    icon: Palette,
+    keywords: ['界面', '视觉', '外观', '渲染', '背景', '主题', '粒子', '布局'],
+    fields: [
+      {
+        id: 'visual-render-mode',
+        label: '渲染引擎',
+        keywords: ['渲染', 'Live2D', '3D', 'VRM', '引擎', '模型模式'],
+      },
+      {
+        id: 'visual-model3d-path',
+        label: '3D 模型路径',
+        keywords: ['3D', '模型路径', 'VRM', 'glTF', 'avatar'],
+      },
+      {
+        id: 'visual-model3d-anim',
+        label: '3D 动作路径',
+        keywords: ['3D', '动作', 'FBX', '动画'],
+      },
+      {
+        id: 'visual-ratio',
+        label: '分栏比例',
+        keywords: ['比例', '分栏', '布局', '宽度', '左右'],
+      },
+      {
+        id: 'visual-theme-color',
+        label: '主题色',
+        keywords: ['主题色', '颜色', '配色', 'theme', 'color'],
+      },
+      {
+        id: 'visual-camera-track',
+        label: '摄像头视线追踪',
+        keywords: ['摄像头', '视线', '追踪', '眼神', 'camera'],
+      },
+      {
+        id: 'visual-mouse-track',
+        label: '鼠标视线跟随',
+        keywords: ['鼠标', '视线', '跟随', 'mouse'],
+      },
+      {
+        id: 'visual-background',
+        label: '背景图片 / 视频',
+        keywords: ['背景', '图片', '视频', '壁纸', 'background'],
+      },
+      {
+        id: 'visual-particle',
+        label: '粒子特效',
+        keywords: ['粒子', '樱花', '星尘', '雪花', '雨', '特效', '氛围'],
+      },
+    ],
+  },
+  voice: {
+    id: 'voice',
+    label: '语音识别',
+    description: '选择离线 / 在线识别引擎，检查模型与断句参数',
+    icon: Mic,
+    keywords: ['语音', '识别', '麦克风', 'STT', '离线', '在线', '模型', '打断'],
+    fields: [
+      {
+        id: 'voice-engine',
+        label: '语音引擎',
+        keywords: ['语音引擎', '识别引擎', '麦克风', 'STT', '离在线切换'],
+      },
+      {
+        id: 'voice-model',
+        label: '离线语音模型',
+        keywords: ['语音模型', '离线模型', 'Sherpa', 'Whisper', '下载', '模型文件夹'],
+      },
+      {
+        id: 'voice-silence',
+        label: '静音断句阈值',
+        keywords: ['静音', '断句', '阈值', '毫秒', 'silence'],
+      },
+      {
+        id: 'voice-barge-in',
+        label: '开口即打断',
+        keywords: ['打断', 'barge-in', '播报', '插话'],
+      },
+    ],
+  },
+  environment: {
+    id: 'environment',
+    label: '环境与天气',
+    description: '天气同步、所在城市与主动问候的节奏',
+    icon: Cloud,
+    keywords: ['环境', '天气', '城市', '温度', '主动问候', '关怀', '心跳'],
+    fields: [
+      {
+        id: 'env-auto-weather',
+        label: '自动天气同步',
+        keywords: ['天气', '自动同步', '刷新'],
+      },
+      {
+        id: 'env-city',
+        label: '所在城市',
+        keywords: ['城市', '位置', '地点', '天气'],
+      },
+      {
+        id: 'env-proactive',
+        label: '主动问候',
+        keywords: ['主动', '问候', '心跳', '关怀', '搭话'],
+      },
+      {
+        id: 'env-current',
+        label: '当前天气',
+        keywords: ['当前天气', '温度', '晴', '雨', '雪'],
+      },
+    ],
+  },
+  services: {
+    id: 'services',
+    label: '外部服务',
+    description: 'MQTT 物联网与 SMTP 邮件的连接凭据',
+    icon: LinkIcon,
+    keywords: ['外部服务', 'MQTT', '物联网', 'SMTP', '邮件', '邮箱', '连接'],
+    fields: [
+      {
+        id: 'services-mqtt',
+        label: 'MQTT 物联网',
+        keywords: ['MQTT', '物联网', 'Broker', '智能家居', '主题', '发布'],
+      },
+      {
+        id: 'services-smtp',
+        label: 'SMTP 邮件',
+        keywords: ['SMTP', '邮件', '邮箱', '发信', '授权码', '收件人'],
+      },
+    ],
+  },
+  lan: {
+    id: 'lan',
+    label: '手机遥控',
+    description: '启动局域网遥控，用手机扫码控制聊天与动作',
+    icon: Smartphone,
+    keywords: ['手机', '遥控', '局域网', 'LAN', '二维码', '扫码', '连接'],
+    fields: [
+      {
+        id: 'lan-server',
+        label: '遥控服务',
+        keywords: ['遥控服务', '局域网', '启动', '停止', '端口', 'WebSocket'],
+      },
+      {
+        id: 'lan-qr',
+        label: '连接二维码',
+        keywords: ['二维码', '扫码', '连接', '手机', '地址'],
+      },
+    ],
+  },
+  plugins: {
+    id: 'plugins',
+    label: '插件系统',
+    description: '扫描本地插件目录，查看钩子与加载状态',
+    icon: Puzzle,
+    keywords: ['插件', 'Plugin', '脚本', '扩展', '钩子', '目录'],
+    fields: [
+      {
+        id: 'plugins-list',
+        label: '插件列表',
+        keywords: ['插件', '列表', '加载', '重载', '钩子', '错误'],
+      },
+      {
+        id: 'plugins-dir',
+        label: '插件目录',
+        keywords: ['插件目录', '文件夹', '路径', '打开目录'],
+      },
+    ],
+  },
+  about: {
+    id: 'about',
+    label: '版本与日志',
+    description: '版本信息、自动更新与本地诊断日志',
+    icon: Info,
+    keywords: ['关于', '版本', '更新', '日志', '诊断', 'Electron', '恢复默认'],
+    fields: [
+      {
+        id: 'about-version',
+        label: '版本信息',
+        keywords: ['版本', 'version', 'Electron', 'Chromium', 'Node', '平台'],
+      },
+      {
+        id: 'about-update',
+        label: '自动更新',
+        keywords: ['更新', '升级', '下载', '重启安装'],
+      },
+      {
+        id: 'about-logs',
+        label: '诊断日志',
+        keywords: ['日志', 'log', '诊断', '排错', '导出'],
+      },
+      {
+        id: 'about-reset',
+        label: '恢复默认设置',
+        keywords: ['重置', '恢复默认', '清空', 'reset', '恢复出厂'],
+      },
+    ],
+  },
+}
+
+/** 导航渲染顺序（按分组展开），也用于「搜索后自动选中第一个匹配项」 */
+export const SETTINGS_TAB_ORDER: readonly SettingsTabId[] = SETTINGS_GROUPS.flatMap(
+  (group) => group.items,
+)
+
+export function isSettingsTabId(value: string): value is SettingsTabId {
+  return SETTINGS_TAB_ORDER.some((id) => id === value)
+}

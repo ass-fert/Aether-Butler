@@ -19,6 +19,7 @@ import {
 } from 'react'
 import ChatArea from '@/components/ChatArea'
 import CharacterSwitcher from '@/components/CharacterSwitcher'
+import ConfettiOverlay from '@/components/ConfettiOverlay'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import Live2DCanvas from '@/components/Live2DCanvas'
 import MediaControlBar from '@/components/MediaControlBar'
@@ -301,6 +302,7 @@ export default function App(): ReactElement {
       {/* 粒子层：background 靠 z-[5] 留在模型后面，foreground 用 z-[15] 压在模型之上、
           对话面板（z-20）之下；pointer-events-none 不挡交互 */}
       <ParticleOverlay config={particle} />
+      <ConfettiOverlay />
 
       {/* ============ 右侧：毛玻璃对话面板 ============ */}
       <section className="relative z-20 flex h-full min-w-0 flex-1 flex-col overflow-hidden rounded-l-3xl border-l border-white/50 bg-white/70 shadow-2xl backdrop-blur-xl">

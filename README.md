@@ -57,6 +57,7 @@
 - 🌦️ **Environment awareness** — weather is fetched in the main process, mapped to four particle systems (sakura / stardust / rain / snow) and injected into the system prompt. Manual overrides are never silently overwritten: you get a toast asking first.
 - 🔌 **Hands: MQTT & SMTP** — the AI can publish MQTT commands to real hardware and send HTML email briefings. Credentials live in the main process only, encrypted with Windows DPAPI via `safeStorage`.
 - 📊 **Bookkeeping with charts** — "log 20 yuan for lunch" writes into a local SQLite (WAL) ledger and re-renders a Recharts breakdown; a full local action router turns AI JSON into side effects.
+- 💰 **Finance control center** — monthly total/category budgets, live KPI progress, a red budget line on the trend chart, and savings goals with +50/+100 deposits. The AI receives the current budget and goal context before every reply, so it can gently push back on large impulse purchases.
 - 🧠 **Local RAG memory** — conversations and notes are embedded on-device with `@xenova/transformers` in a Worker + `voy-search`; the top matching memories are injected into the prompt, so she remembers your projects without sending your history to a vector cloud.
 - 🎭 **Multi-character profiles** — each character owns its Live2D model, avatar, system prompt, and TTS voice. Switch from the title bar and the stage, prompt, and voice follow in one click.
 - 🧩 **Trusted local plugins** — drop a `.js` / `.cjs` into `userData/plugins` to hook `onUserInput`, `onAIResponse`, and `onActionTriggered`. Plugins run in a restricted `vm` context with `fetch`, logging, and an `emit()` event bus — no `require`, no `process`.
@@ -71,6 +72,7 @@
 - 🌦️ **环境感知**：主进程抓天气 → 映射四类粒子 + 注入 Prompt；手动锁定粒子时只弹建议，不静默覆盖。
 - 🔌 **能动手**：AI 可下发 MQTT 指令控制真实设备、发送 HTML 邮件；凭据只存在于主进程并用 DPAPI 加密。
 - 📊 **记账可视化**：一句「记一笔 20 块饭钱」写进本地 SQLite（WAL），图表实时刷新；AI 输出的 JSON 由本地 action router 派发成副作用。
+- 💰 **财务控制中心**：总预算 / 分类预算、KPI 进度条、趋势图预算红线、攒钱目标与 +50/+100 快捷存入；每轮对话前把预算与目标注入 Prompt，大额消费会被温柔劝阻。
 - 🧠 **本地 RAG 记忆**：对话与笔记用 `@xenova/transformers` 在 Worker 里本地向量化，`voy-search` 检索 top-3 注入 Prompt；不上传聊天记录，也能记住你的项目。
 - 🎭 **多角色**：每个角色独立拥有 Live2D 模型、头像、人设与 TTS 音色；标题栏一键切换，舞台、Prompt、音色同步更新。
 - 🧩 **本地插件**：把 `.js` / `.cjs` 放进 `userData/plugins`，即可挂 `onUserInput` / `onAIResponse` / `onActionTriggered`；插件在受限 `vm` 上下文里运行，只有 `fetch`、日志与 `emit()`，没有 `require` / `process`。

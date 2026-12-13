@@ -1389,6 +1389,16 @@ const api = {
     }
   },
 
+  relaunchApp: async (): Promise<boolean> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.appRelaunch)
+      return raw === true
+    } catch (error: unknown) {
+      console.error('[preload] 重启应用失败:', toMessage(error))
+      return false
+    }
+  },
+
   checkForUpdates: async (): Promise<UpdateCheckResult> => {
     try {
       const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.updateCheck)

@@ -13,6 +13,7 @@ import {
   aggregatePluginResults,
   dispatchPluginEvent,
 } from '@/core/eventBus'
+import { buildFinancePromptLine } from '@/core/financeService'
 import { isTtsSupported, ttsService } from '@/core/ttsService'
 import { useVoiceEngine } from '@/core/useVoiceEngine'
 import { useAppStore } from '@/store/useAppStore'
@@ -60,6 +61,15 @@ async function loadMemoryContext(query: string): Promise<string | null> {
   }
 }
 
+async function loadFinanceContext(): Promise<string | null> {
+  try {
+    return await buildFinancePromptLine()
+  } catch (error: unknown) {
+    console.warn('[finance] 构建财务上下文失败:', toMessage(error))
+    return null
+  }
+}
+
 function rememberConversation(userText: string, assistantText: string): void {
   const user = userText.trim()
   const assistant = assistantText.trim()
@@ -85,6 +95,8 @@ const PLUGIN_ACTION_TYPES: readonly AIActionType[] = [
   'send_email',
   'add_expense',
   'show_expenses',
+  'create_saving_goal',
+  'deposit_saving',
   'none',
 ]
 
@@ -325,7 +337,10 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
 
     void (async () => {
       try {
-        const memoryContext = await loadMemoryContext(trimmed)
+        const [memoryContext, financeContext] = await Promise.all([
+          loadMemoryContext(trimmed),
+          loadFinanceContext(),
+        ])
         if (requestSeqRef.current !== requestId) {
           return
         }
@@ -345,7 +360,10 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
             feedTts(partial)
           },
           controller.signal,
-          { memoryContext },
+          {
+            memoryContext,
+            extraSystemLines: financeContext !== null ? [financeContext] : [],
+          },
         )
 
         const parsed = parseAIResponse(rawJson)

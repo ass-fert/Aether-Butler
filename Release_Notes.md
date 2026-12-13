@@ -128,6 +128,20 @@ npm run pack        ✔ electron-builder unpacked app
 - 多角色添加 / 切换 / 删除，Prompt 与模型同步。
 - 插件加载 / 拦截 / 动作 / `emit()` 广播。
 
+### Fixed in v1.0.0
+
+- 极短输入（「行」「在吗」「嗯」）触发的空回复不再抛
+  `[aiService] AI 没有返回任何内容`。服务层现在同时兜底两种模型行为：
+  整条 SSE 为空，以及返回 `{"text":"","action":{"type":"none"}}`；
+  两者都会得到一句可播报的「收到，主人。」，TTS / 记忆 / LAN 回传链路继续执行。
+
+### Finance control center
+
+- 新增总预算 / 分类预算、KPI 预算进度、饼图渐变色盘与底部图例、趋势图预算红线、深色毛玻璃 Tooltip。
+- 新增攒钱目标：设定目标、+50/+100 快捷存入、目标达成撒花与 Happy 动作。
+- AI 新增 `create_saving_goal` / `deposit_saving` 动作；对话前注入当前预算与攒钱目标，
+  超支时触发 Surprised/Sad + 语音警告。
+
 ---
 
 ## ⚠️ Known Limitations

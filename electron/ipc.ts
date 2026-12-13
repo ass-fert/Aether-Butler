@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipc'
 import type {
   DbAction,
@@ -141,6 +141,17 @@ export function registerIpcHandlers(): void {
   registerMediaIpc()
   registerPluginIpc()
   registerLanIpc()
+
+  // ---- 恢复默认设置后的重启 ----
+  // 先把 IPC 回应发出去，再在下一轮事件循环重启；如果同步 app.exit(0)，
+  // 渲染进程的 Promise 可能永远等不到 resolve，用户会以为按钮没反应。
+  ipcMain.handle(IPC_CHANNELS.appRelaunch, (): boolean => {
+    setTimeout(() => {
+      app.relaunch()
+      app.exit(0)
+    }, 120)
+    return true
+  })
 
   // 读取配置：密码以 '***' 返回，渲染进程永远拿不到明文
   ipcMain.handle(IPC_CHANNELS.mqttGetConfig, () => getMaskedConfig())

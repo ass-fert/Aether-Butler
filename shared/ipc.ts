@@ -35,6 +35,8 @@ export const IPC_CHANNELS = {
   exportDiagnostics: 'log:export-diagnostics',
   /** 应用与运行时版本信息（关于面板） */
   appInfo: 'app:info',
+  /** 恢复默认设置后重启应用（app.relaunch） */
+  appRelaunch: 'app:relaunch',
   /** 手动检查更新 */
   updateCheck: 'update:check',
   /** 下载已经发现的更新 */
@@ -639,6 +641,9 @@ export interface ButlerApi {
 
   /** 读取版本与运行时信息（关于面板） */
   getAppInfo: () => Promise<AppInfo>
+
+  /** 重启应用；用于「恢复默认设置」后让所有主进程配置重新读取 */
+  relaunchApp: () => Promise<boolean>
 
   /** 手动检查更新；开发模式（未打包）返回 ok=false 的说明，不会抛异常 */
   checkForUpdates: () => Promise<UpdateCheckResult>

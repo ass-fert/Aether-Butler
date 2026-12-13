@@ -47,6 +47,8 @@ export type AIActionType =
   | 'send_email'
   | 'add_expense'
   | 'show_expenses'
+  | 'create_saving_goal'
+  | 'deposit_saving'
   | 'none'
 
 /** 动作载荷：形状由 type 决定，这一层只保证它是「对象」，不做业务校验 */
@@ -61,6 +63,31 @@ export interface AIResponse {
   motion?: string
   expression?: string
   action?: AIAction
+}
+
+/**
+ * 极短输入（「行」「在吗」「嗯」）的终极兜底。
+ *
+ * 模型在 response_format=json_object 下偶尔会返回
+ * `{"text":"","action":{"type":"none"}}`，甚至整条流没有任何 delta。
+ * 聊天框不能因此显示空白气泡或红色错误，所以服务层统一注入一句可播报的回复。
+ */
+const EMPTY_REPLY_FALLBACK = '收到，主人。'
+
+function ensureNonEmptyResponse(response: AIResponse): AIResponse {
+  if (response.text.trim().length > 0) {
+    return response
+  }
+  // action 非 none 时 text 允许为空（例如 show_expenses 只弹面板）；
+  // 没有动作或明确 none 时，必须给用户一句可见的话。
+  if (response.action !== undefined && response.action.type !== 'none') {
+    return response
+  }
+  return {
+    ...response,
+    text: EMPTY_REPLY_FALLBACK,
+    action: response.action ?? { type: 'none' },
+  }
 }
 
 /** streamChat 的附加 System 上下文（Sprint 8.3：本地记忆 + 主动问候指令） */
@@ -85,12 +112,15 @@ const JSON_PROTOCOL = [
   '你必须只输出一个合法的 json 对象，禁止输出 Markdown 代码块、禁止 ```json 包裹、禁止任何解释性文字。',
   'json 结构固定为：',
   '{"text": "对主人说的话", "motion": "动作名", "expression": "表情名", "action": {"type": "none", "payload": {}}}',
-  '其中 action.type 只能是以下五个枚举值之一：control_mqtt / send_email / add_expense / show_expenses / none。',
+  '其中 action.type 只能是以下七个枚举值之一：control_mqtt / send_email / add_expense / show_expenses / create_saving_goal / deposit_saving / none。',
   '不允许自定义新的 action 类型；没有动作时 action.type 必须为 "none" 且 payload 为 {}。',
   '当用户要求把行程、简报、清单等内容「发送到我的邮箱」「发我邮箱」时，action.type 必须为 send_email，subject 放进 payload.subject，完整正文放进 payload.html；不要只在 text 里描述。',
   '这种情况下绝对不要在 payload 中填写 to，也不要追问「收件邮箱地址」：系统会自动发送到用户设置里绑定的默认邮箱。',
   '只有当用户明确给出另一个邮箱地址时，才在 payload.to 中填写该地址。',
   '当用户要求查看账单、花销统计、财务报告时，action.type 必须为 show_expenses，payload 为 {}，text 可为「好的主人，这是您的财务报告」。',
+  '当主人想设定攒钱目标时，action.type 必须为 create_saving_goal，payload.title 为简短标题（如「换新手机」），payload.targetAmount 为数字目标金额。',
+  '当主人想往已有攒钱目标存钱时，action.type 必须为 deposit_saving，payload.titleKeyword 为目标标题关键词，payload.amount 为数字金额。',
+  '财务相关动作也要用温柔、简短的中文 text 说明你做了什么；如果支出会明显影响预算或攒钱目标，应在 text 中温柔提醒。',
 ].join('\n')
 
 function toMessage(error: unknown): string {
@@ -307,6 +337,8 @@ const ACTION_TYPES: readonly AIActionType[] = [
   'send_email',
   'add_expense',
   'show_expenses',
+  'create_saving_goal',
+  'deposit_saving',
   'none',
 ]
 
@@ -440,7 +472,7 @@ function normalizeAIResponse(value: unknown, fallbackText: string): AIResponse {
   if (expression !== undefined) {
     result.expression = expression
   }
-  return result
+  return ensureNonEmptyResponse(result)
 }
 
 /**
@@ -489,7 +521,10 @@ export function parseAIResponse(raw: string): AIResponse {
   }
 
   console.warn('[aiService] JSON 解析失败，已降级为纯文本模式')
-  return { text: extractTextFromPartialJson(cleaned), action: { type: 'none' } }
+  return ensureNonEmptyResponse({
+    text: extractTextFromPartialJson(cleaned),
+    action: { type: 'none' },
+  })
 }
 
 /**
@@ -671,7 +706,13 @@ export async function streamChat(
     if (signal?.aborted) {
       throw createAbortError()
     }
-    throw new Error('[aiService] AI 没有返回任何内容')
+    // 某些服务商对极短输入会返回 200 + 空 SSE，没有 delta 也没有 [DONE]。
+    // 不再抛错：返回一个合法 JSON 兜底，让 parseAIResponse / TTS / 记忆链路继续走完。
+    console.warn('[aiService] AI 返回空内容，已使用默认兜底回复')
+    return JSON.stringify({
+      text: EMPTY_REPLY_FALLBACK,
+      action: { type: 'none' },
+    })
   }
 
   return fullText

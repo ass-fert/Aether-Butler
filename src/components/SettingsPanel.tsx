@@ -1,347 +1,210 @@
-import {
-  Camera,
-  Eye,
-  EyeOff,
-  Image as ImageIcon,
-  Loader2,
-  MousePointer2,
-  RotateCcw,
-  ShieldCheck,
-  X,
-} from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { useEffect, useState } from 'react'
-import type { ChangeEvent, ReactElement, ReactNode } from 'react'
-import AboutSection from '@/components/AboutSection'
-import CharacterSection from '@/components/CharacterSection'
-import LanRemoteSection from '@/components/LanRemoteSection'
-import PluginSection from '@/components/PluginSection'
-import ServicesSection from '@/components/ServicesSection'
-import ModelMappingSection from '@/components/ModelMappingSection'
-import EnvironmentSection from '@/components/EnvironmentSection'
-import VoiceSection from '@/components/VoiceSection'
-import { particleEffectForWeather } from '@/core/weatherState'
+import { AlertTriangle, Loader2, RotateCcw, Search, X } from 'lucide-react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import type { ComponentType, LazyExoticComponent, ReactElement } from 'react'
+import ErrorBoundary from '@/components/ErrorBoundary'
 import { useAppStore } from '@/store/useAppStore'
-import type {
-  BackgroundType,
-  ParticleLayer,
-  ParticleType,
-  RenderMode,
-} from '@/store/useAppStore'
+import { SETTINGS_CATEGORIES, SETTINGS_GROUPS } from './settings/settingsNav'
+import type { SettingsTabId } from './settings/settingsNav'
+import {
+  collectMatchedFieldIds,
+  countMatchedFields,
+  filterVisibleTabs,
+  normalizeSearchQuery,
+  suggestedSearchTerms,
+} from './settings/settingsSearch'
+import { SettingsSearchProvider } from './settings/SettingsSearchContext'
+import { SectionSkeleton, SettingsCard } from './settings/SettingsUi'
+import type { SettingsSectionProps } from './settings/settingsTypes'
 
 export interface SettingsPanelProps {
   open: boolean
   onClose: () => void
 }
 
-type SettingsTab =
-  | 'ai'
-  | 'visual'
-  | 'environment'
-  | 'voice'
-  | 'services'
-  | 'characters'
-  | 'lan'
-  | 'plugins'
-  | 'about'
-
-const TABS: ReadonlyArray<{ id: SettingsTab; label: string }> = [
-  { id: 'ai', label: 'AI 引擎' },
-  { id: 'visual', label: '视觉与模型' },
-  { id: 'environment', label: '环境感知' },
-  { id: 'voice', label: '语音识别' },
-  { id: 'services', label: '外部服务' },
-  { id: 'characters', label: '角色管理' },
-  { id: 'lan', label: '手机遥控' },
-  { id: 'plugins', label: '插件' },
-  { id: 'about', label: '关于' },
-]
-
-/** 表单标签的统一排版：小号、字距拉宽、淡墨色 */
-const LABEL_CLASS = 'text-[11px] font-medium tracking-wider text-ink-soft'
-
-/** 输入框基础样式：毛玻璃底 + 白色描边 + 聚焦时白色光环 */
-const INPUT_CLASS =
-  'w-full rounded-xl border border-white/70 bg-white/70 px-3 py-2.5 text-sm text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/80 disabled:cursor-not-allowed disabled:opacity-60'
-
-const DEFAULT_TEMPERATURE = 0.7
-
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
-
-const PARTICLE_TYPES: ReadonlyArray<ParticleType> = ['none', 'sakura', 'star', 'rain', 'snow']
-
-function isParticleType(value: string): value is ParticleType {
-  return PARTICLE_TYPES.some((type) => type === value)
-}
-
-interface FieldProps {
-  label: string
-  htmlFor: string
-  hint?: string
-  children: ReactNode
-}
-
-function Field({ label, htmlFor, hint, children }: FieldProps): ReactElement {
-  return (
-    <div className="space-y-1.5">
-      <label htmlFor={htmlFor} className={LABEL_CLASS}>
-        {label}
-      </label>
-      {children}
-      {hint !== undefined ? (
-        <p className="text-[10px] leading-relaxed text-ink-faint">{hint}</p>
-      ) : null}
-    </div>
-  )
-}
-
-interface ToggleSwitchProps {
-  id: string
-  label: string
-  checked: boolean
-  disabled?: boolean
-  /** 打开时的底色；通常传主题色 */
-  accentColor: string
-  onChange: (next: boolean) => void
-}
-
+const DEFAULT_THEME_COLOR = '#4f46e5'
+const SEARCH_INPUT_ID = 'settings-search'
 /**
- * 无障碍开关。
- * 用 button + role="switch" 而不是 checkbox：既能拿到完整的键盘语义，
- * 又不需要额外包 label，样式可以在暗色/毛玻璃背景下保持一致。
+ * 重置前等待所有 300ms 防抖任务落盘的时间。
+ * 多留 60ms 余量，避免「clear 之后又有待提交的旧值写回来」。
  */
-function ToggleSwitch({
-  id,
-  label,
-  checked,
-  disabled = false,
-  accentColor,
-  onChange,
-}: ToggleSwitchProps): ReactElement {
-  return (
-    <button
-      id={id}
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => {
-        onChange(!checked)
-      }}
-      className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/90 ${
-        checked
-          ? 'border-transparent shadow-card'
-          : 'border-white/80 bg-ink-faint/30 hover:bg-ink-faint/40'
-      } ${disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'}`}
-      style={checked ? { backgroundColor: accentColor } : undefined}
-    >
-      <span
-        aria-hidden
-        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 ${
-          checked ? 'translate-x-[22px]' : 'translate-x-0.5'
-        }`}
-      />
-    </button>
-  )
+const RESET_FLUSH_WAIT_MS = 360
+
+/**
+ * 每个分类都是独立 chunk：
+ * - 首次点击某个分类才下载并挂载对应 Section；
+ * - 已加载过的 chunk 会被浏览器缓存，再次切换不重复下载；
+ * - Suspense fallback 使用固定结构的骨架，避免内容区高度跳变。
+ */
+type SettingsComponent = ComponentType<SettingsSectionProps>
+
+const SECTION_COMPONENTS: Record<SettingsTabId, LazyExoticComponent<SettingsComponent>> = {
+  ai: lazy(() => import('./settings/sections/AiEngineSection')),
+  characters: lazy(() => import('./settings/sections/CharacterModelSection')),
+  visual: lazy(() => import('./settings/sections/VisualSection')),
+  voice: lazy(() => import('@/components/VoiceSection')),
+  environment: lazy(() => import('@/components/EnvironmentSection')),
+  services: lazy(() => import('@/components/ServicesSection')),
+  lan: lazy(() => import('@/components/LanRemoteSection')),
+  plugins: lazy(() => import('@/components/PluginSection')),
+  about: lazy(() => import('@/components/AboutSection')),
 }
 
 /**
- * 设置面板（5.2 AI 引擎 / 5.3 视觉与模型 / 6.1 MQTT / 6.2 SMTP / 9 模型库）。
+ * 设置面板（企业级重构版）。
  *
- * 6.2 起把「硬件」Tab 升级为「外部服务」，并把两个外部服务的表单
- * 抽到 ServicesSection —— 那里集中管理瞬时凭据（local useState + Toast），
- * 本文件只负责 AI 与视觉（这些是持久化配置）。
+ * 结构：
+ * - 左侧：搜索 + 分组导航（基础设定 / 交互感知 / 系统与生态 / 关于）；
+ * - 右侧：统一 Card 容器 + 懒加载 Section + 底部恢复默认设置；
+ * - 搜索：过滤导航分类，右侧按字段 id 高亮命中的表单项；
+ * - 状态：面板只订阅 layout.themeColor，各 Section 自己精确订阅所需字段。
+ *
+ * 业务逻辑（AI 请求、模型加载、语音、插件、局域网遥控）全部保持原样，
+ * 这里只负责导航、搜索、懒加载与重置编排。
  */
 export default function SettingsPanel({ open, onClose }: SettingsPanelProps): ReactElement {
-  const ai = useAppStore((state) => state.ai)
-  const layout = useAppStore((state) => state.layout)
-  const cameraTrack = useAppStore((state) => state.model.cameraTrack)
-  const mouseTrack = useAppStore((state) => state.model.mouseTrack)
-  const renderMode = useAppStore((state) => state.model.renderMode)
-  const model3DPath = useAppStore((state) => state.model.model3DPath)
-  const model3DAnimPath = useAppStore((state) => state.model.model3DAnimPath)
-  const updateModel = useAppStore((state) => state.updateModel)
-  const setWeatherSuggestion = useAppStore((state) => state.setWeatherSuggestion)
-  const particle = layout.particle
+  const rawThemeColor = useAppStore((state) => state.layout.themeColor)
+  const resetStore = useAppStore((state) => state.reset)
+  const safeThemeColor = HEX_COLOR_PATTERN.test(rawThemeColor)
+    ? rawThemeColor
+    : DEFAULT_THEME_COLOR
 
-  const [tab, setTab] = useState<SettingsTab>('ai')
-  const [keyVisible, setKeyVisible] = useState<boolean>(false)
-  /** 选择本地背景时的提示（成功/失败），不弹全局 Toast，就地显示更贴近操作 */
-  const [backgroundHint, setBackgroundHint] = useState<string>('')
-  const [pickingMedia, setPickingMedia] = useState<boolean>(false)
-  /**
-   * 3D 路径草稿：输入过程中不写 store，避免每敲一个字符就重新加载模型。
-   * Enter 或失焦时才提交。
-   */
-  const [model3DPathDraft, setModel3DPathDraft] = useState<string>(model3DPath)
-  const [model3DAnimPathDraft, setModel3DAnimPathDraft] = useState<string>(model3DAnimPath)
+  const [activeTab, setActiveTab] = useState<SettingsTabId>('ai')
+  const [query, setQuery] = useState<string>('')
+  const [resetOpen, setResetOpen] = useState<boolean>(false)
+  const [resetting, setResetting] = useState<boolean>(false)
+  const [resetError, setResetError] = useState<string>('')
 
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const tabBeforeSearchRef = useRef<SettingsTabId>(activeTab)
+  const wasSearchingRef = useRef<boolean>(false)
+
+  const normalizedQuery = normalizeSearchQuery(query)
+  const hasSearch = normalizedQuery.length > 0
+  const visibleTabIds = useMemo(() => filterVisibleTabs(normalizedQuery), [normalizedQuery])
+  const matchedFieldIds = useMemo(
+    () => collectMatchedFieldIds(normalizedQuery),
+    [normalizedQuery],
+  )
+  const visibleGroups = useMemo(
+    () =>
+      SETTINGS_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.filter((tabId) => visibleTabIds.includes(tabId)),
+      })).filter((group) => group.items.length > 0),
+    [visibleTabIds],
+  )
+
+  const activeMeta = SETTINGS_CATEGORIES[activeTab]
+  const ActiveSection = SECTION_COMPONENTS[activeTab]
+  const activeMatchCount = countMatchedFields(normalizedQuery, activeMeta)
+  const resetSearchMatched = hasSearch && matchedFieldIds.has('about-reset')
+
+  // 搜索时：当前分类不在结果里，就自动跳到第一个命中的分类
+  const firstVisibleTab = visibleTabIds[0]
   useEffect(() => {
-    setModel3DPathDraft(model3DPath)
-  }, [model3DPath])
+    if (!hasSearch) {
+      return
+    }
+    if (!visibleTabIds.includes(activeTab) && firstVisibleTab !== undefined) {
+      setActiveTab(firstVisibleTab)
+    }
+  }, [hasSearch, visibleTabIds, activeTab, firstVisibleTab])
 
+  // 进入搜索时记住当前分类，清空搜索框后恢复原状
   useEffect(() => {
-    setModel3DAnimPathDraft(model3DAnimPath)
-  }, [model3DAnimPath])
+    if (hasSearch && !wasSearchingRef.current) {
+      tabBeforeSearchRef.current = activeTab
+    }
+    if (!hasSearch && wasSearchingRef.current) {
+      setActiveTab(tabBeforeSearchRef.current)
+    }
+    wasSearchingRef.current = hasSearch
+  }, [hasSearch, activeTab])
 
-  // Esc 关闭
+  // 切换分类时内容区回到顶部，避免从长页面切到短页面后停在半空
+  useEffect(() => {
+    contentRef.current?.scrollTo({ top: 0 })
+  }, [activeTab])
+
+  // 每次重新打开都从完整导航开始：上一次的搜索词不应该留在输入框里
+  useEffect(() => {
+    if (open) {
+      setQuery('')
+    }
+  }, [open])
+
+  // Esc：优先关闭确认框，其次关闭面板
   useEffect(() => {
     if (!open) {
       return
     }
     const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        onClose()
+      if (event.key !== 'Escape') {
+        return
       }
+      if (resetOpen) {
+        if (!resetting) {
+          setResetOpen(false)
+        }
+        return
+      }
+      onClose()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [open, onClose])
+  }, [open, onClose, resetOpen, resetting])
 
-  const updateAi = useAppStore.getState().updateAi
-  const updateLayout = useAppStore.getState().updateLayout
+  const handleClearSearch = useCallback((): void => {
+    setQuery('')
+  }, [])
 
-  // ---------- AI 引擎 ----------
-  const handleBaseUrlChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    updateAi({ baseUrl: event.target.value })
-  }
-
-  const handleApiKeyChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    updateAi({ apiKey: event.target.value })
-  }
-
-  const handleModelNameChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    updateAi({ model: event.target.value })
-  }
-
-  const handleTemperatureChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    const next = Number(event.target.value)
-    if (Number.isFinite(next)) {
-      updateAi({ temperature: next })
-    }
-  }
-
-  const handlePromptChange = (event: ChangeEvent<HTMLTextAreaElement>): void => {
-    updateAi({ prompt: event.target.value })
-  }
-
-  const handleResetTemperature = (): void => {
-    updateAi({ temperature: DEFAULT_TEMPERATURE })
-  }
-
-  // ---------- 视觉与模型 ----------
-  const handleRatioChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    const next = Number(event.target.value)
-    if (Number.isFinite(next)) {
-      updateLayout({ ratio: next })
-    }
-  }
-
-  const handleThemeColorChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    updateLayout({ themeColor: event.target.value })
-  }
-
-  // ---------- 背景与特效 ----------
-  const handleBackgroundImageChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    updateLayout({ backgroundImage: event.target.value })
-  }
-
-  const handleBackgroundTypeChange = (event: ChangeEvent<HTMLSelectElement>): void => {
-    const next = event.target.value
-    if (next === 'image' || next === 'video' || next === 'none') {
-      updateLayout({ backgroundType: next as BackgroundType })
-    }
-  }
-
-  const handleParticleTypeChange = (event: ChangeEvent<HTMLSelectElement>): void => {
-    const next = event.target.value
-    if (!isParticleType(next)) {
+  const handleConfirmReset = useCallback(async (): Promise<void> => {
+    if (resetting) {
       return
     }
-    // 用户手动改类型 = 明确接管；天气以后只提示，不直接覆盖
-    updateLayout({
-      particle: { ...layout.particle, type: next, isManualOverride: true },
-    })
-    setWeatherSuggestion(null)
-  }
-
-  const handleParticleCountChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    const next = Number(event.target.value)
-    if (!Number.isFinite(next)) {
-      return
-    }
-    updateLayout({
-      particle: {
-        ...layout.particle,
-        count: Math.min(200, Math.max(0, Math.round(next))),
-      },
-    })
-  }
-
-  const handleParticleSpeedChange = (event: ChangeEvent<HTMLInputElement>): void => {
-    const next = Number(event.target.value)
-    if (!Number.isFinite(next)) {
-      return
-    }
-    updateLayout({
-      particle: {
-        ...layout.particle,
-        speed: Math.min(3, Math.max(0.2, next)),
-      },
-    })
-  }
-
-  const handleParticleLayerChange = (event: ChangeEvent<HTMLSelectElement>): void => {
-    const next = event.target.value
-    if (next !== 'background' && next !== 'foreground') {
-      return
-    }
-    const layer: ParticleLayer = next
-    updateLayout({ particle: { ...layout.particle, layer } })
-  }
-
-  /** 放弃手动锁定，立即按当前天气恢复自动跟随 */
-  const handleFollowWeather = (): void => {
-    const { environment } = useAppStore.getState()
-    updateLayout({
-      particle: {
-        ...layout.particle,
-        type: particleEffectForWeather(environment.currentWeather),
-        isManualOverride: false,
-      },
-    })
-    setWeatherSuggestion(null)
-  }
-
-  const handlePickMedia = async (): Promise<void> => {
-    setPickingMedia(true)
-    setBackgroundHint('')
+    setResetting(true)
+    setResetError('')
     try {
-      const selection = await window.electronAPI.selectMedia()
-      if (selection === null) {
-        // 用户取消：不提示，避免"点取消也弹个错"
-        return
+      // 先把输入框的 onBlur 与所有待提交的防抖任务放出去：
+      // 否则 localStorage.clear() 之后，300ms 定时器仍可能把旧设置写回来。
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur()
       }
-      // 选完自动把类型切到对应的那种，避免"选了视频但类型还是图片"的空窗
-      updateLayout({ backgroundImage: selection.url, backgroundType: selection.kind })
-      setBackgroundHint(`已选择：${selection.fileName}`)
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, RESET_FLUSH_WAIT_MS)
+      })
+
+      // 顺序很重要：先清空持久化，再让 store 回到默认值（persist 会把默认值写回）
+      window.localStorage.clear()
+      resetStore()
+
+      const api = window.electronAPI
+      if (api !== undefined && typeof api.relaunchApp === 'function') {
+        const relaunched = await api.relaunchApp()
+        if (relaunched) {
+          // 主进程会在约 120ms 后 relaunch；这里保持 loading 状态，避免用户重复点击
+          return
+        }
+      }
+      // 浏览器环境 / 主进程重启失败：退化为刷新页面，至少让内存状态回到默认值
+      window.location.reload()
     } catch (error: unknown) {
-      setBackgroundHint(`选择失败：${error instanceof Error ? error.message : String(error)}`)
-    } finally {
-      setPickingMedia(false)
+      setResetting(false)
+      setResetError(error instanceof Error ? error.message : String(error))
     }
-  }
-
-  const handleClearBackground = (): void => {
-    updateLayout({ backgroundImage: '', backgroundType: 'none' })
-    setBackgroundHint('已清空背景，恢复默认渐变')
-  }
-
-  const safeThemeColor = HEX_COLOR_PATTERN.test(layout.themeColor) ? layout.themeColor : '#4f46e5'
-  const ratioPercent = Math.round(layout.ratio * 100)
+  }, [resetStore, resetting])
 
   return (
     <AnimatePresence>
@@ -368,680 +231,372 @@ export default function SettingsPanel({ open, onClose }: SettingsPanelProps): Re
             initial={{ x: '100%' }}
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
-            transition={{ type: 'spring', stiffness: 260, damping: 30 }}
-            className="absolute right-0 top-0 flex h-full w-[min(430px,92vw)] flex-col overflow-hidden rounded-l-3xl border-l border-white/60 bg-white/80 shadow-2xl backdrop-blur-xl"
+            transition={{ type: 'spring', stiffness: 280, damping: 32 }}
+            className="absolute right-0 top-0 flex h-full w-[min(1120px,96vw)] flex-col overflow-hidden rounded-l-3xl border-l border-white/60 bg-white/80 shadow-2xl backdrop-blur-xl"
           >
-            <header className="flex shrink-0 items-center justify-between border-b border-white/50 px-5 py-4">
-              <div>
-                <h2 id="settings-title" className="text-sm font-semibold tracking-wide text-ink">
-                  设置
-                </h2>
-                <p className="mt-0.5 text-[10px] text-ink-faint">修改即生效，无需保存</p>
-              </div>
-              <button
-                type="button"
-                aria-label="关闭设置"
-                onClick={onClose}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/60 bg-white/50 text-ink-soft transition-colors hover:bg-white/80"
-              >
-                <X className="h-4 w-4" strokeWidth={2} />
-              </button>
-            </header>
-
-            {/* Tab 切换 */}
-            <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-white/40 px-5 py-2">
-              {TABS.map((item) => {
-                const active = tab === item.id
-                return (
+            <ErrorBoundary section="设置面板" variant="panel">
+              <div className="flex h-full min-h-0 flex-col">
+                <header className="flex shrink-0 items-center justify-between border-b border-white/50 px-5 py-4">
+                  <div className="min-w-0">
+                    <h2 id="settings-title" className="text-sm font-semibold tracking-wide text-ink">
+                      设置中心
+                    </h2>
+                    <p className="mt-0.5 text-[10px] text-ink-faint">
+                      修改即生效 · 输入停止 300ms 后写入本地存储
+                    </p>
+                  </div>
                   <button
-                    key={item.id}
                     type="button"
-                    role="tab"
-                    aria-selected={active}
-                    onClick={() => {
-                      setTab(item.id)
-                    }}
-                    className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11px] font-medium tracking-wider transition-colors ${
-                      active ? 'text-white shadow-card' : 'text-ink-soft hover:bg-white/60'
-                    }`}
-                    style={active ? { backgroundColor: safeThemeColor } : undefined}
+                    aria-label="关闭设置"
+                    onClick={onClose}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/60 bg-white/50 text-ink-soft transition-colors hover:bg-white/80"
                   >
-                    {item.label}
+                    <X className="h-4 w-4" strokeWidth={2} />
                   </button>
-                )
-              })}
-            </div>
+                </header>
 
-            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5">
-              {tab === 'ai' ? (
-                <>
-                  <Field
-                    label="API 地址"
-                    htmlFor="settings-base-url"
-                    hint="填根地址，不要带 /v1（代码会自动补 /v1/chat/completions）"
+                <div className="flex min-h-0 flex-1">
+                  {/* ================= 左侧导航 ================= */}
+                  <nav
+                    aria-label="设置分类"
+                    className="flex w-[208px] shrink-0 flex-col border-r border-white/50 bg-white/35 md:w-[248px]"
                   >
-                    <input
-                      id="settings-base-url"
-                      type="text"
-                      autoFocus
-                      value={ai.baseUrl}
-                      onChange={handleBaseUrlChange}
-                      placeholder="https://api.deepseek.com"
-                      spellCheck={false}
-                      className={INPUT_CLASS}
-                    />
-                  </Field>
-
-                  <Field label="API Key" htmlFor="settings-api-key">
-                    <div className="relative">
-                      <input
-                        id="settings-api-key"
-                        type={keyVisible ? 'text' : 'password'}
-                        value={ai.apiKey}
-                        onChange={handleApiKeyChange}
-                        placeholder="sk-..."
-                        spellCheck={false}
-                        autoComplete="off"
-                        className={`${INPUT_CLASS} pr-11 font-mono`}
-                      />
-                      <button
-                        type="button"
-                        aria-label={keyVisible ? '隐藏 API Key' : '显示 API Key'}
-                        onClick={() => {
-                          setKeyVisible((prev) => !prev)
-                        }}
-                        className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-ink-faint transition-colors hover:bg-white/70 hover:text-ink-soft"
-                      >
-                        {keyVisible ? (
-                          <EyeOff className="h-4 w-4" strokeWidth={2} />
-                        ) : (
-                          <Eye className="h-4 w-4" strokeWidth={2} />
-                        )}
-                      </button>
-                    </div>
-                    <div className="flex items-start gap-1.5 pt-1">
-                      <ShieldCheck className="mt-0.5 h-3 w-3 shrink-0 text-halo-600" strokeWidth={2} />
-                      <p className="text-[10px] leading-relaxed text-ink-faint">
-                        Key 仅存本机 localStorage，不上传任何服务器；请求由渲染进程直连你填的 API 地址。
-                      </p>
-                    </div>
-                  </Field>
-
-                  <Field
-                    label="模型名称"
-                    htmlFor="settings-model"
-                    hint="例如 deepseek-chat / deepseek-reasoner"
-                  >
-                    <input
-                      id="settings-model"
-                      type="text"
-                      value={ai.model}
-                      onChange={handleModelNameChange}
-                      placeholder="deepseek-chat"
-                      spellCheck={false}
-                      className={INPUT_CLASS}
-                    />
-                  </Field>
-
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <label htmlFor="settings-temperature" className={LABEL_CLASS}>
-                        温度 (temperature)
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[11px] text-ink-soft">
-                          {ai.temperature.toFixed(1)}
-                        </span>
-                        <button
-                          type="button"
-                          aria-label="恢复默认温度"
-                          onClick={handleResetTemperature}
-                          title="恢复默认 0.7"
-                          className="flex h-6 w-6 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-white/70 hover:text-ink-soft"
-                        >
-                          <RotateCcw className="h-3 w-3" strokeWidth={2} />
-                        </button>
-                      </div>
-                    </div>
-                    <input
-                      id="settings-temperature"
-                      type="range"
-                      min={0}
-                      max={1.5}
-                      step={0.1}
-                      value={ai.temperature}
-                      onChange={handleTemperatureChange}
-                      className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-halo-200 accent-halo-600"
-                    />
-                    <p className="text-[10px] text-ink-faint">
-                      越低越稳定保守，越高越发散。日常管家建议 0.6 ~ 0.8。
-                    </p>
-                  </div>
-
-                  <Field
-                    label="系统人设"
-                    htmlFor="settings-prompt"
-                    hint="只写性格与说话方式；JSON 输出协议由程序自动追加，无需你维护"
-                  >
-                    <textarea
-                      id="settings-prompt"
-                      value={ai.prompt}
-                      onChange={handlePromptChange}
-                      rows={5}
-                      placeholder="你是主人的 AI 管家…"
-                      className={`${INPUT_CLASS} resize-none leading-relaxed`}
-                    />
-                  </Field>
-                </>
-              ) : null}
-
-              {tab === 'visual' ? (
-                <>
-                  {/* ---------- 渲染引擎：Live2D / 3D 二选一 ---------- */}
-                  <div className="space-y-2.5 rounded-2xl border border-white/60 bg-white/40 p-3.5">
-                    <div>
-                      <p className={LABEL_CLASS}>渲染引擎</p>
-                      <p className="mt-1 text-[10px] leading-relaxed text-ink-faint">
-                        2D 与 3D 画布互斥挂载，切换后立即生效；同一时间只运行一套渲染循环。
-                      </p>
-                    </div>
-
-                    <div role="radiogroup" aria-label="渲染引擎" className="grid grid-cols-2 gap-2">
-                      {(
-                        [
-                          { value: 'live2d', label: 'Live2D 模式', hint: '2D 模型' },
-                          { value: '3d', label: '3D (VRM) 模式', hint: 'VRM / glTF' },
-                        ] as ReadonlyArray<{ value: RenderMode; label: string; hint: string }>
-                      ).map((option) => {
-                        const selected = renderMode === option.value
-                        return (
-                          <label
-                            key={option.value}
-                            className={`flex cursor-pointer flex-col gap-0.5 rounded-xl border px-3 py-2 transition-colors ${
-                              selected
-                                ? 'text-ink shadow-card'
-                                : 'border-white/70 bg-white/55 text-ink-soft hover:bg-white/80'
-                            }`}
-                            style={
-                              selected
-                                ? {
-                                    borderColor: safeThemeColor,
-                                    backgroundColor: `${safeThemeColor}14`,
-                                  }
-                                : undefined
+                    <div className="shrink-0 p-3">
+                      <div className="relative">
+                        <Search
+                          aria-hidden
+                          className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-faint"
+                          strokeWidth={2}
+                        />
+                        <input
+                          id={SEARCH_INPUT_ID}
+                          type="text"
+                          value={query}
+                          onChange={(event) => {
+                            setQuery(event.target.value)
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Escape' && query.length > 0) {
+                              event.stopPropagation()
+                              handleClearSearch()
                             }
-                          >
-                            <span className="flex items-center gap-1.5 text-xs font-medium">
-                              <input
-                                type="radio"
-                                name="settings-render-mode"
-                                value={option.value}
-                                checked={selected}
-                                onChange={() => {
-                                  updateModel({ renderMode: option.value })
-                                }}
-                                className="h-3.5 w-3.5 shrink-0 cursor-pointer"
-                                style={{ accentColor: safeThemeColor }}
-                              />
-                              {option.label}
-                            </span>
-                            <span className="pl-5 text-[10px] text-ink-faint">{option.hint}</span>
-                          </label>
-                        )
-                      })}
-                    </div>
-
-                    {renderMode === '3d' ? (
-                      <>
-                        <Field
-                          label="3D 模型路径"
-                          htmlFor="settings-model3d-path"
-                          hint="默认 /models3d/avatar.vrm；也可以填 app:// 或 http(s) 直链。输入后按 Enter 或失焦生效；路径错误时 3D 画布会显示红色提示，不会白屏。"
-                        >
-                          <input
-                            id="settings-model3d-path"
-                            type="text"
-                            value={model3DPathDraft}
-                            onChange={(event) => {
-                              setModel3DPathDraft(event.target.value)
-                            }}
-                            onBlur={() => {
-                              const next = model3DPathDraft.trim()
-                              if (next !== model3DPath) {
-                                updateModel({ model3DPath: next })
-                              }
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter') {
-                                event.preventDefault()
-                                event.currentTarget.blur()
-                              }
-                            }}
-                            placeholder="/models3d/avatar.vrm"
-                            spellCheck={false}
-                            className={`${INPUT_CLASS} font-mono text-xs`}
-                          />
-                        </Field>
-
-                        <Field
-                          label="3D 动作路径 (FBX)"
-                          htmlFor="settings-model3d-anim-path"
-                          hint="Idle 为程序化呼吸动作；这里配置 Happy / TapHead 使用的 Mixamo FBX。默认的 Left Block 是战斗动作，播放时会看到格挡/跳跃姿态。输入后按 Enter 或失焦生效。"
-                        >
-                          <input
-                            id="settings-model3d-anim-path"
-                            type="text"
-                            value={model3DAnimPathDraft}
-                            onChange={(event) => {
-                              setModel3DAnimPathDraft(event.target.value)
-                            }}
-                            onBlur={() => {
-                              const next = model3DAnimPathDraft.trim()
-                              if (next !== model3DAnimPath) {
-                                updateModel({ model3DAnimPath: next })
-                              }
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter') {
-                                event.preventDefault()
-                                event.currentTarget.blur()
-                              }
-                            }}
-                            placeholder="/models3d/anims/left-block.fbx"
-                            spellCheck={false}
-                            className={`${INPUT_CLASS} font-mono text-xs`}
-                          />
-                        </Field>
-
-                        <div className="flex gap-2">
+                          }}
+                          placeholder="搜索设置…"
+                          aria-label="搜索设置"
+                          spellCheck={false}
+                          autoComplete="off"
+                          className="w-full rounded-xl border border-white/70 bg-white/75 py-2 pl-8 pr-8 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/90"
+                        />
+                        {query.length > 0 ? (
                           <button
                             type="button"
-                            onClick={() => {
-                              void window.play3DMotion?.('Idle')
-                            }}
-                            className="flex-1 rounded-lg border border-white/70 bg-white/70 px-2 py-1.5 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white/90"
+                            aria-label="清空搜索"
+                            onClick={handleClearSearch}
+                            className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-white/80 hover:text-ink-soft"
                           >
-                            测试待机 Idle
+                            <X className="h-3 w-3" strokeWidth={2} />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void window.play3DMotion?.('Happy')
-                            }}
-                            className="flex-1 rounded-lg border border-white/70 bg-white/70 px-2 py-1.5 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white/90"
-                          >
-                            测试动作 Happy
-                          </button>
-                        </div>
-                      </>
-                    ) : null}
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <label htmlFor="settings-ratio" className={LABEL_CLASS}>
-                        分栏比例
-                      </label>
-                      <span className="font-mono text-[11px] text-ink-soft">
-                        左 {ratioPercent}% / 右 {100 - ratioPercent}%
-                      </span>
-                    </div>
-                    <input
-                      id="settings-ratio"
-                      type="range"
-                      min={0.3}
-                      max={0.7}
-                      step={0.05}
-                      value={layout.ratio}
-                      onChange={handleRatioChange}
-                      className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-halo-200 accent-halo-600"
-                    />
-                    <p className="text-[10px] text-ink-faint">
-                      拖动时左侧画布会通过 ResizeObserver 实时重排，模型保持居中。
-                    </p>
-                  </div>
-
-                  <Field
-                    label="主题色"
-                    htmlFor="settings-theme-color"
-                    hint="影响按钮、气泡、光晕与 Tab 高亮"
-                  >
-                    <div className="flex items-center gap-3">
-                      <input
-                        id="settings-theme-color"
-                        type="color"
-                        value={safeThemeColor}
-                        onChange={handleThemeColorChange}
-                        className="h-9 w-14 shrink-0 cursor-pointer rounded-lg border border-white/70 bg-white/70 p-0.5"
-                      />
-                      <span className="font-mono text-xs text-ink-soft">{safeThemeColor}</span>
-                    </div>
-                  </Field>
-
-                  {/* ---------- 视线追踪：摄像头 / 鼠标独立控制 ---------- */}
-                  <div className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
-                    <div>
-                      <p className={LABEL_CLASS}>视线追踪</p>
-                      <p className="mt-1 text-[10px] leading-relaxed text-ink-faint">
-                        摄像头优先级最高：开启后由摄像头接管视线，鼠标跟随自动暂停；关闭摄像头后按鼠标开关恢复。
-                      </p>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 rounded-xl bg-white/55 px-3 py-2.5">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <Camera
-                            className="h-3.5 w-3.5 shrink-0"
-                            style={{ color: cameraTrack ? safeThemeColor : undefined }}
-                            strokeWidth={2}
-                          />
-                          <span className="truncate text-xs font-medium text-ink">
-                            摄像头视线追踪
-                          </span>
-                        </div>
-                        <div className="mt-1 flex items-center gap-1.5 text-[10px] text-ink-soft">
-                          <span
-                            aria-hidden
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                              cameraTrack ? 'animate-pulse bg-emerald-500' : 'bg-ink-faint'
-                            }`}
-                          />
-                          <span className="truncate">
-                            {cameraTrack
-                              ? '正在追踪您的视线…'
-                              : mouseTrack
-                                ? '使用鼠标跟随'
-                                : '视线保持正前方'}
-                          </span>
-                        </div>
+                        ) : null}
                       </div>
-                      <ToggleSwitch
-                        id="settings-camera-track"
-                        label="开启摄像头视线追踪"
-                        checked={cameraTrack}
-                        accentColor={safeThemeColor}
-                        onChange={(next) => {
-                          updateModel({ cameraTrack: next })
-                        }}
-                      />
+                      <p className="mt-1.5 text-[9px] leading-relaxed text-ink-faint">
+                        {hasSearch
+                          ? `${String(visibleTabIds.length)} 个分类 · ${String(matchedFieldIds.size)} 个字段`
+                          : '支持 API / 麦克风 / 模型路径 等关键词'}
+                      </p>
                     </div>
 
-                    <div
-                      className={`flex items-center justify-between gap-3 rounded-xl bg-white/55 px-3 py-2.5 ${
-                        cameraTrack ? 'opacity-60' : ''
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <MousePointer2
-                            className="h-3.5 w-3.5 shrink-0"
-                            style={{ color: !cameraTrack && mouseTrack ? safeThemeColor : undefined }}
-                            strokeWidth={2}
-                          />
-                          <span className="truncate text-xs font-medium text-ink">
-                            鼠标视线跟随
-                          </span>
+                    <div className="settings-scroll min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+                      {visibleGroups.map((group) => (
+                        <div key={group.id} className="mb-3">
+                          <p className="px-2 py-1 text-[9px] font-semibold uppercase tracking-[0.18em] text-ink-faint">
+                            {group.label}
+                          </p>
+                          <div className="space-y-0.5">
+                            {group.items.map((tabId) => {
+                              const meta = SETTINGS_CATEGORIES[tabId]
+                              const Icon = meta.icon
+                              const active = tabId === activeTab
+                              const fieldCount = hasSearch
+                                ? countMatchedFields(normalizedQuery, meta)
+                                : 0
+                              return (
+                                <button
+                                  key={tabId}
+                                  type="button"
+                                  aria-current={active ? 'page' : undefined}
+                                  onClick={() => {
+                                    setActiveTab(tabId)
+                                  }}
+                                  className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] font-medium tracking-wide transition-colors ${
+                                    active
+                                      ? 'text-ink shadow-card'
+                                      : 'text-ink-soft hover:bg-white/60'
+                                  }`}
+                                  style={
+                                    active
+                                      ? {
+                                          backgroundColor: `${safeThemeColor}1f`,
+                                          boxShadow: `inset 0 0 0 1px ${safeThemeColor}3d`,
+                                        }
+                                      : undefined
+                                  }
+                                >
+                                  <Icon
+                                    className="h-4 w-4 shrink-0"
+                                    style={{ color: active ? safeThemeColor : undefined }}
+                                    strokeWidth={1.9}
+                                  />
+                                  <span className="min-w-0 flex-1 truncate">{meta.label}</span>
+                                  {hasSearch && fieldCount > 0 ? (
+                                    <span className="shrink-0 rounded-full bg-white/70 px-1.5 py-0.5 text-[9px] text-ink-faint">
+                                      {fieldCount}
+                                    </span>
+                                  ) : null}
+                                </button>
+                              )
+                            })}
+                          </div>
                         </div>
-                        <div className="mt-1 flex items-center gap-1.5 text-[10px] text-ink-soft">
-                          <span
-                            aria-hidden
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                              cameraTrack
-                                ? 'bg-ink-faint'
-                                : mouseTrack
-                                  ? 'bg-emerald-500'
-                                  : 'bg-ink-faint'
-                            }`}
-                          />
-                          <span className="truncate">
-                            {cameraTrack
-                              ? '已被摄像头追踪接管'
-                              : mouseTrack
-                                ? '鼠标移动时视线跟随'
-                                : '视线保持静止'}
-                          </span>
-                        </div>
-                      </div>
-                      <ToggleSwitch
-                        id="settings-mouse-track"
-                        label="鼠标视线跟随"
-                        checked={mouseTrack}
-                        disabled={cameraTrack}
-                        accentColor={safeThemeColor}
-                        onChange={(next) => {
-                          updateModel({ mouseTrack: next })
-                        }}
-                      />
-                    </div>
+                      ))}
 
-                    {cameraTrack ? (
-                      <p className="rounded-lg bg-emerald-50/80 px-3 py-2 text-[10px] leading-relaxed text-emerald-700">
-                        摄像头已接管视线：鼠标跟随开关暂时禁用，避免两套坐标同时驱动模型。
-                      </p>
-                    ) : null}
-
-                    <p className="text-[10px] leading-relaxed text-ink-faint">
-                      首次开启会申请摄像头权限；拒绝授权、未检测到摄像头或 MediaPipe
-                      模型加载失败时，开关会自动关闭并提示。画面只在本机内存中处理，不会上传；关闭后会立即停止视频流与检测循环，释放摄像头与 GPU。
-                    </p>
-                  </div>
-
-                  <ModelMappingSection themeColor={safeThemeColor} active={open && tab === 'visual'} />
-
-                  {/* ---------- 背景与动态特效 ---------- */}
-                  <div className="space-y-1.5">
-                    <label htmlFor="settings-background-type" className={LABEL_CLASS}>
-                      背景类型
-                    </label>
-                    <select
-                      id="settings-background-type"
-                      value={layout.backgroundType}
-                      onChange={handleBackgroundTypeChange}
-                      className={`${INPUT_CLASS} cursor-pointer`}
-                    >
-                      <option value="image">图片</option>
-                      <option value="video">视频</option>
-                      <option value="none">纯色 / 渐变</option>
-                    </select>
-                  </div>
-
-                  <Field
-                    label="背景地址"
-                    htmlFor="settings-background-image"
-                    hint="可粘贴网络图片/视频 URL；本地文件请用下面的按钮选择（走 app:// 协议，不需要 base64）"
-                  >
-                    <input
-                      id="settings-background-image"
-                      type="text"
-                      value={layout.backgroundImage}
-                      onChange={handleBackgroundImageChange}
-                      placeholder="https://example.com/bg.jpg"
-                      spellCheck={false}
-                      className={`${INPUT_CLASS} font-mono text-xs`}
-                    />
-                  </Field>
-
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      disabled={pickingMedia}
-                      onClick={() => {
-                        void handlePickMedia()
-                      }}
-                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white shadow-card transition-opacity disabled:opacity-60"
-                      style={{ backgroundColor: safeThemeColor }}
-                    >
-                      {pickingMedia ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-                      ) : (
-                        <ImageIcon className="h-3.5 w-3.5" strokeWidth={2} />
-                      )}
-                      选择本地背景
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleClearBackground}
-                      className="flex items-center justify-center gap-1.5 rounded-xl border border-white/70 bg-white/70 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white/90"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
-                      清空
-                    </button>
-                  </div>
-
-                  {backgroundHint.length > 0 ? (
-                    <p className="rounded-lg bg-white/60 px-3 py-2 text-[11px] leading-relaxed text-ink-soft">
-                      {backgroundHint}
-                    </p>
-                  ) : null}
-
-                  <div className="space-y-3.5 rounded-2xl border border-white/60 bg-white/40 p-3.5">
-                    <div className="space-y-1.5">
-                      <label htmlFor="settings-particle" className={LABEL_CLASS}>
-                        粒子类型
-                      </label>
-                      <select
-                        id="settings-particle"
-                        value={particle.type}
-                        onChange={handleParticleTypeChange}
-                        className={`${INPUT_CLASS} cursor-pointer`}
-                      >
-                        <option value="none">无</option>
-                        <option value="sakura">樱花飘落</option>
-                        <option value="star">星尘上升</option>
-                        <option value="rain">雨丝</option>
-                        <option value="snow">雪花</option>
-                      </select>
-                      <p className="text-[10px] leading-relaxed text-ink-faint">
-                        手动修改类型后会锁定粒子，天气变化只弹建议，不再直接覆盖。
-                      </p>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <label htmlFor="settings-particle-count" className={LABEL_CLASS}>
-                          粒子密度
-                        </label>
-                        <span className="font-mono text-[11px] text-ink-soft">
-                          {particle.count}
-                        </span>
-                      </div>
-                      <input
-                        id="settings-particle-count"
-                        type="range"
-                        min={0}
-                        max={200}
-                        step={5}
-                        value={particle.count}
-                        onChange={handleParticleCountChange}
-                        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-halo-200 accent-halo-600"
-                      />
-                      <p className="text-[10px] leading-relaxed text-ink-faint">
-                        0 ~ 200，默认 40。拖动时只增减粒子，Canvas 不会重建，不会闪烁。
-                      </p>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <label htmlFor="settings-particle-speed" className={LABEL_CLASS}>
-                          粒子速度
-                        </label>
-                        <span className="font-mono text-[11px] text-ink-soft">
-                          {particle.speed.toFixed(1)}x
-                        </span>
-                      </div>
-                      <input
-                        id="settings-particle-speed"
-                        type="range"
-                        min={0.2}
-                        max={3}
-                        step={0.1}
-                        value={particle.speed}
-                        onChange={handleParticleSpeedChange}
-                        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-halo-200 accent-halo-600"
-                      />
-                      <p className="text-[10px] leading-relaxed text-ink-faint">
-                        0.2x ~ 3.0x，实时乘到速度和摆动上，不需要重新加载粒子。
-                      </p>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label htmlFor="settings-particle-layer" className={LABEL_CLASS}>
-                        粒子图层
-                      </label>
-                      <select
-                        id="settings-particle-layer"
-                        value={particle.layer}
-                        onChange={handleParticleLayerChange}
-                        className={`${INPUT_CLASS} cursor-pointer`}
-                      >
-                        <option value="background">背景层（模型后方）</option>
-                        <option value="foreground">前景层（模型前方）</option>
-                      </select>
-                    </div>
-
-                    <div className="rounded-xl bg-white/55 px-3 py-2.5">
-                      <p className="text-[10px] leading-relaxed text-ink-faint">
-                        粒子上限 200，系统休眠时会自动暂停。天气同步开启时，雨/雪/晴会联动。
-                      </p>
-                      {particle.isManualOverride ? (
-                        <div className="mt-2 flex items-center justify-between gap-2">
-                          <p className="text-[10px] leading-relaxed text-ink-soft">
-                            已手动锁定类型，天气变化只提示。
+                      {visibleGroups.length === 0 ? (
+                        <div className="px-2 py-6 text-center">
+                          <p className="text-[11px] font-medium text-ink-soft">没有匹配的分类</p>
+                          <p className="mt-1 text-[10px] leading-relaxed text-ink-faint">
+                            试试更短的关键词，或清空搜索框。
                           </p>
                           <button
                             type="button"
-                            onClick={handleFollowWeather}
-                            className="shrink-0 rounded-md border border-white/70 bg-white/80 px-2 py-1 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white"
+                            onClick={handleClearSearch}
+                            className="mt-2 rounded-lg border border-white/70 bg-white/70 px-2.5 py-1 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white"
                           >
-                            跟随天气
+                            清空搜索
                           </button>
                         </div>
+                      ) : null}
+                    </div>
+
+                    <div className="shrink-0 border-t border-white/40 px-3 py-2 text-[9px] leading-relaxed text-ink-faint">
+                      分类会按需加载，未打开前不发起 IPC。
+                    </div>
+                  </nav>
+
+                  {/* ================= 右侧内容 ================= */}
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <div className="shrink-0 border-b border-white/50 px-6 py-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                              style={{ backgroundColor: `${safeThemeColor}1f`, color: safeThemeColor }}
+                            >
+                              {(() => {
+                                const Icon = activeMeta.icon
+                                return <Icon className="h-4 w-4" strokeWidth={1.9} />
+                              })()}
+                            </span>
+                            <h3 className="truncate text-sm font-semibold tracking-wide text-ink">
+                              {activeMeta.label}
+                            </h3>
+                          </div>
+                          <p className="mt-1 text-[10px] leading-relaxed text-ink-faint">
+                            {activeMeta.description}
+                          </p>
+                        </div>
+                        {hasSearch ? (
+                          <span className="shrink-0 rounded-full border border-amber-300/70 bg-amber-50/80 px-2.5 py-1 text-[10px] text-amber-700">
+                            {activeMatchCount > 0
+                              ? `命中 ${String(activeMatchCount)} 项`
+                              : '分类命中'}
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div
+                      ref={contentRef}
+                      className="settings-scroll min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6"
+                    >
+                      {hasSearch && visibleTabIds.length === 0 ? (
+                        <div className="mx-auto max-w-md rounded-3xl border border-white/70 bg-white/80 p-8 text-center shadow-glass backdrop-blur-xl">
+                          <span className="mx-auto flex h-10 w-10 items-center justify-center rounded-2xl bg-white/70 text-ink-faint">
+                            <Search className="h-5 w-5" strokeWidth={1.9} />
+                          </span>
+                          <p className="mt-3 text-sm font-semibold text-ink">
+                            没有找到「{query.trim()}」相关的设置
+                          </p>
+                          <p className="mt-1 text-[10px] leading-relaxed text-ink-faint">
+                            搜索会同时匹配分类名、字段名与常见别名。
+                          </p>
+                          <div className="mt-4 flex flex-wrap justify-center gap-1.5">
+                            {suggestedSearchTerms().map((term) => (
+                              <button
+                                key={term}
+                                type="button"
+                                onClick={() => {
+                                  setQuery(term)
+                                }}
+                                className="rounded-full border border-white/70 bg-white/70 px-2.5 py-1 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white"
+                              >
+                                {term}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       ) : (
-                        <p className="mt-1 text-[10px] leading-relaxed text-ink-faint">
-                          当前跟随天气自动切换。
-                        </p>
+                        <SettingsSearchProvider
+                          query={normalizedQuery}
+                          matchedFieldIds={matchedFieldIds}
+                        >
+                          <div className="mx-auto max-w-3xl">
+                            <SettingsCard className="relative min-h-[320px]">
+                              <ErrorBoundary
+                                key={activeTab}
+                                section={`设置 · ${activeMeta.label}`}
+                                variant="panel"
+                              >
+                                <Suspense
+                                  fallback={
+                                    <SectionSkeleton
+                                      label={`正在加载${activeMeta.label}…`}
+                                    />
+                                  }
+                                >
+                                  <ActiveSection
+                                    key={activeTab}
+                                    themeColor={safeThemeColor}
+                                    active
+                                  />
+                                </Suspense>
+                              </ErrorBoundary>
+                            </SettingsCard>
+                          </div>
+                        </SettingsSearchProvider>
                       )}
                     </div>
+
+                    <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-white/50 px-6 py-3">
+                      <div
+                        className={`rounded-xl ${resetSearchMatched ? 'settings-search-hit' : ''}`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetOpen(true)
+                            setResetError('')
+                          }}
+                          className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-[11px] font-semibold text-white shadow-card transition-colors hover:bg-rose-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
+                          恢复默认设置
+                        </button>
+                      </div>
+                      <p className="text-[9px] leading-relaxed text-ink-faint">
+                        AI 与视觉配置写入本地存储；外部服务凭据经 safeStorage 加密后只留在主进程。
+                      </p>
+                    </footer>
                   </div>
-                </>
-              ) : null}
-
-              {tab === 'environment' ? (
-                <EnvironmentSection themeColor={safeThemeColor} />
-              ) : null}
-
-              {tab === 'voice' ? <VoiceSection themeColor={safeThemeColor} /> : null}
-
-              {tab === 'services' ? (
-                <ServicesSection themeColor={safeThemeColor} active={open && tab === 'services'} />
-              ) : null}
-
-              {tab === 'characters' ? (
-                <CharacterSection
-                  themeColor={safeThemeColor}
-                  active={open && tab === 'characters'}
-                />
-              ) : null}
-
-              {tab === 'plugins' ? (
-                <PluginSection themeColor={safeThemeColor} active={open && tab === 'plugins'} />
-              ) : null}
-
-              {tab === 'lan' ? (
-                <LanRemoteSection themeColor={safeThemeColor} active={open && tab === 'lan'} />
-              ) : null}
-
-              {tab === 'about' ? (
-                <AboutSection themeColor={safeThemeColor} active={open && tab === 'about'} />
-              ) : null}
-            </div>
-
-            <footer className="shrink-0 border-t border-white/50 px-5 py-3">
-              <p className="text-[10px] leading-relaxed text-ink-faint">
-                AI 与视觉配置实时写入本地存储；外部服务凭据经 safeStorage 加密后只留在主进程。
-              </p>
-            </footer>
+                </div>
+              </div>
+            </ErrorBoundary>
           </motion.aside>
+
+          {/* ================= 恢复默认设置二次确认 ================= */}
+          <AnimatePresence>
+            {resetOpen ? (
+              <motion.div
+                key="settings-reset-confirm"
+                className="fixed inset-0 z-[70] flex items-center justify-center p-4"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.15 }}
+              >
+                <button
+                  type="button"
+                  aria-label="取消恢复默认设置"
+                  disabled={resetting}
+                  onClick={() => {
+                    setResetOpen(false)
+                  }}
+                  className="absolute inset-0 h-full w-full cursor-default bg-ink/40 backdrop-blur-sm disabled:cursor-not-allowed"
+                />
+                <motion.div
+                  role="alertdialog"
+                  aria-modal="true"
+                  aria-labelledby="settings-reset-title"
+                  aria-describedby="settings-reset-description"
+                  initial={{ opacity: 0, scale: 0.96, y: 8 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.96, y: 8 }}
+                  transition={{ duration: 0.18 }}
+                  className="relative w-full max-w-md rounded-3xl border border-rose-200/80 bg-white/95 p-5 shadow-2xl backdrop-blur-xl"
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-100 text-rose-600">
+                      <AlertTriangle className="h-5 w-5" strokeWidth={2} />
+                    </span>
+                    <div className="min-w-0">
+                      <h3
+                        id="settings-reset-title"
+                        className="text-sm font-semibold tracking-wide text-ink"
+                      >
+                        恢复默认设置？
+                      </h3>
+                      <p
+                        id="settings-reset-description"
+                        className="mt-1 text-[11px] leading-relaxed text-ink-soft"
+                      >
+                        这会清空本机保存的全部设置（API Key、角色档案、模型映射、界面偏好等），
+                        并自动重启应用。此操作不可撤销。
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 rounded-xl bg-rose-50/80 px-3 py-2 text-[10px] leading-relaxed text-rose-700">
+                    会先提交尚未落盘的编辑，再执行 localStorage.clear() → store.reset() →
+                    app.relaunch()。重启后所有分类都会回到初始状态。
+                  </div>
+
+                  {resetError.length > 0 ? (
+                    <p className="mt-3 break-words rounded-lg bg-rose-100/90 px-3 py-2 text-[10px] leading-relaxed text-rose-700">
+                      重置失败：{resetError}
+                    </p>
+                  ) : null}
+
+                  <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+                    <button
+                      type="button"
+                      autoFocus
+                      disabled={resetting}
+                      onClick={() => {
+                        setResetOpen(false)
+                      }}
+                      className="flex flex-1 items-center justify-center rounded-xl border border-white/70 bg-white/80 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resetting}
+                      onClick={() => {
+                        void handleConfirmReset()
+                      }}
+                      className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-semibold text-white shadow-card transition-colors hover:bg-rose-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 disabled:cursor-not-allowed disabled:opacity-70"
+                    >
+                      {resetting ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+                      ) : (
+                        <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
+                      )}
+                      {resetting ? '正在重启…' : '确认恢复并重启'}
+                    </button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
         </motion.div>
       ) : null}
     </AnimatePresence>

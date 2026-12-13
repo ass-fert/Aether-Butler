@@ -2,6 +2,7 @@ import { CheckCircle2, Link2, Loader2, Mail, Send, XCircle } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, ReactElement } from 'react'
 import type { MailResult, MqttStatus, SmtpConfig } from '../../shared/ipc'
+import { HighlightField } from '@/components/settings/SettingsSearchContext'
 
 export interface ServicesSectionProps {
   themeColor: string
@@ -235,7 +236,8 @@ export default function ServicesSection({ themeColor, active }: ServicesSectionP
   return (
     <div className="space-y-5">
       {/* ================= MQTT ================= */}
-      <section className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
+      <HighlightField fieldId="services-mqtt">
+        <section className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
         <div className="flex items-center justify-between">
           <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-ink">
             <Link2 className="h-3.5 w-3.5" strokeWidth={2} />
@@ -331,10 +333,12 @@ export default function ServicesSection({ themeColor, active }: ServicesSectionP
           )}
           保存并连接
         </button>
-      </section>
+        </section>
+      </HighlightField>
 
       {/* ================= SMTP ================= */}
-      <section className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
+      <HighlightField fieldId="services-smtp">
+        <section className="space-y-3 rounded-2xl border border-white/60 bg-white/40 p-3.5">
         <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-ink">
           <Mail className="h-3.5 w-3.5" strokeWidth={2} />
           SMTP 邮件
@@ -481,7 +485,8 @@ export default function ServicesSection({ themeColor, active }: ServicesSectionP
             发送测试邮件
           </button>
         </div>
-      </section>
+        </section>
+      </HighlightField>
 
       {/* ================= Toast ================= */}
       {toast !== null ? (

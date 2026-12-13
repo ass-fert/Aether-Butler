@@ -2,6 +2,7 @@ import { FileCode2, FolderOpen, Loader2, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { PluginListResult } from '../../shared/ipc'
+import { HighlightField } from '@/components/settings/SettingsSearchContext'
 
 export interface PluginSectionProps {
   themeColor: string
@@ -49,7 +50,8 @@ export default function PluginSection({ themeColor, active }: PluginSectionProps
 
   return (
     <div className="space-y-3">
-      <section className="space-y-2.5 rounded-2xl border border-white/60 bg-white/40 p-3.5">
+      <HighlightField fieldId="plugins-list">
+        <section className="space-y-2.5 rounded-2xl border border-white/60 bg-white/40 p-3.5">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-ink">
@@ -106,9 +108,11 @@ export default function PluginSection({ themeColor, active }: PluginSectionProps
             {hint}
           </p>
         ) : null}
-      </section>
+        </section>
+      </HighlightField>
 
-      <section className="space-y-2 rounded-2xl border border-white/60 bg-white/40 p-3.5">
+      <HighlightField fieldId="plugins-dir">
+        <section className="space-y-2 rounded-2xl border border-white/60 bg-white/40 p-3.5">
         <h3 className="text-xs font-semibold tracking-wide text-ink">已加载插件</h3>
         {list.plugins.length === 0 ? (
           <p className="rounded-xl bg-white/60 px-3 py-2 text-[10px] leading-relaxed text-ink-faint">
@@ -146,7 +150,8 @@ export default function PluginSection({ themeColor, active }: PluginSectionProps
             ))}
           </div>
         )}
-      </section>
+        </section>
+      </HighlightField>
 
       <section className="rounded-2xl border border-white/60 bg-white/40 p-3.5">
         <button

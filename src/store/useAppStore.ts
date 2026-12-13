@@ -3,13 +3,13 @@ import { createJSONStorage, persist } from 'zustand/middleware'
 import type { PersistOptions } from 'zustand/middleware'
 import { DEFAULT_VOICE_LANGUAGE, DEFAULT_VOICE_MODEL_ID } from '../core/voiceModel'
 import { isSttEngineKind, type SttEngineKind } from '../core/voice.types'
-import { HAND_GESTURE_KINDS, type HandGestureKind } from '../core/gestureTypes'
 import {
   WEATHER_CONDITIONS,
   type MediaInfo,
   type UpdateStatus,
   type WeatherCondition,
 } from '../../shared/ipc'
+import { clampMoney, formatMoney, roundMoney } from '../core/money'
 
 /**
  * 全局状态中枢（Sprint 2.1）
@@ -54,8 +54,15 @@ export interface RhythmConfig {
 /** 摄像头手势 → Live2D 动作映射（Sprint 8.4） */
 export interface GestureConfig {
   enabled: boolean
-  /** 空字符串表示该手势不触发动作 */
-  motionMap: Record<HandGestureKind, string>
+  /**
+   * 手势键 → 动作组名。
+   *
+   * 键不再限制为 HandGestureKind：设置面板支持用户自由添加 / 删除映射项
+   * （例如 Thumbs_Down → Sad）。运行时仍然只处理摄像头真实识别出的手势，
+   * 未知键不会触发，但会被完整持久化，方便后续模型/识别器扩展。
+   * 空字符串表示该手势不触发动作。
+   */
+  motionMap: Record<string, string>
 }
 
 /** 渲染引擎：Live2D 或 Three.js（VRM / glTF） */
@@ -218,6 +225,38 @@ export interface ProactiveConfig {
   enabled: boolean
 }
 
+/** 预算配置（Sprint 财务中心）：monthlyTotal = 0 表示不限制 */
+export interface BudgetConfig {
+  monthlyTotal: number
+  /** 分类名 → 月预算；0 表示该分类不限制 */
+  categoryLimits: Record<string, number>
+}
+
+/** 攒钱目标；savedAmount 由 store 保证不超过 targetAmount */
+export interface SavingGoal {
+  id: string
+  title: string
+  targetAmount: number
+  savedAmount: number
+  deadline?: string
+}
+
+export interface NewSavingGoal {
+  title: string
+  targetAmount: number
+  savedAmount?: number
+  deadline?: string
+}
+
+export interface SavingDepositResult {
+  ok: boolean
+  goal: SavingGoal | null
+  /** 实际存入金额（可能小于请求值：已接近目标时自动截断） */
+  deposited: number
+  completed: boolean
+  message: string
+}
+
 /**
  * 角色档案（Sprint 8.5）。
  * 切换角色时把这三个字段（模型 / 人设 / 音色）一次性应用到当前运行时。
@@ -239,6 +278,10 @@ export interface AppState {
   voiceModel: VoiceModelConfig
   /** 主动问候开关 */
   proactive: ProactiveConfig
+  /** 总预算 / 分类预算 */
+  budgets: BudgetConfig
+  /** 攒钱目标列表 */
+  savingGoals: SavingGoal[]
   /** 角色档案表；key 是稳定 id，切换时只改 currentCharacterId */
   characters: Record<string, CharacterProfile>
   currentCharacterId: string
@@ -273,6 +316,13 @@ export interface AppState {
   updateEnvironment: (payload: Partial<AppState['environment']>) => void
   updateVoice: (payload: Partial<AppState['voice']>) => void
   updateVoiceModel: (payload: Partial<AppState['voiceModel']>) => void
+  /**
+   * 恢复默认设置。
+   *
+   * 只重置状态，不负责清空 localStorage / 重启应用 —— 这两步属于 UI 编排
+   * （设置面板的「恢复默认设置」按钮），store 不应该知道 Electron 的存在。
+   */
+  reset: () => void
   setWeatherSuggestion: (suggestion: WeatherSuggestion | null) => void
   setExpensePanelOpen: (open: boolean) => void
   /** 打开面板并强制刷新（AI show_expenses 用） */
@@ -287,6 +337,16 @@ export interface AppState {
   updateProactive: (payload: Partial<AppState['proactive']>) => void
   /** 记录一次主动问候；不传时间戳时用当前时间 */
   markActiveInteraction: (at?: number) => void
+  /** 更新预算；金额统一取两位小数并禁止负数 */
+  updateBudgets: (payload: Partial<BudgetConfig>) => void
+  /** 清空全部预算（UI 负责二次确认） */
+  clearBudgets: () => void
+  /** 新增攒钱目标；非法输入返回 null */
+  addSavingGoal: (input: NewSavingGoal) => SavingGoal | null
+  /** 存入目标；金额非法返回 ok=false，溢出时自动截断到目标 */
+  depositToGoal: (id: string, amount: number) => SavingDepositResult
+  /** 删除攒钱目标（UI 负责二次确认） */
+  deleteSavingGoal: (id: string) => void
   /** 新增角色（不自动切换；由调用方再 switchCharacter） */
   addCharacter: (id: string, profile: CharacterProfile) => void
   /** 编辑角色；若编辑的是当前角色，同步 ai.prompt / model.path */
@@ -307,6 +367,8 @@ export type PersistedAppState = Pick<
   | 'voiceModel'
   | 'proactive'
   | 'lastActiveInteractionTime'
+  | 'budgets'
+  | 'savingGoals'
   | 'characters'
   | 'currentCharacterId'
 >
@@ -459,6 +521,11 @@ const DEFAULT_PROACTIVE: ProactiveConfig = {
   enabled: false,
 }
 
+const DEFAULT_BUDGETS: BudgetConfig = {
+  monthlyTotal: 0,
+  categoryLimits: {},
+}
+
 /** 系统媒体的安全默认值：非 Windows / 无会话时 UI 直接隐藏媒体条 */
 export const EMPTY_MEDIA_INFO: MediaInfo = {
   available: false,
@@ -472,17 +539,45 @@ export const EMPTY_MEDIA_INFO: MediaInfo = {
   updatedAt: 0,
 }
 
-const INITIAL_STATE: PersistedAppState = {
-  ai: { ...DEFAULT_AI },
-  model: { ...DEFAULT_MODEL },
-  layout: { ...DEFAULT_LAYOUT },
-  environment: { ...DEFAULT_ENVIRONMENT },
-  voiceModel: { ...DEFAULT_VOICE_MODEL },
-  proactive: { ...DEFAULT_PROACTIVE },
-  lastActiveInteractionTime: 0,
-  characters: { [DEFAULT_CHARACTER_ID]: { ...DEFAULT_CHARACTER } },
-  currentCharacterId: DEFAULT_CHARACTER_ID,
+/**
+ * 深拷贝默认模型配置。
+ *
+ * DEFAULT_MODEL 里有 4 个可变对象（动作 / 表情 / 互动 / 手势映射），
+ * 如果直接展开，初始化出来的 store 会和模块级常量共享引用 ——
+ * 用户改一次默认映射，下次 reset 就会拿到被污染的值。
+ */
+function createDefaultModelConfig(): Live2DConfig {
+  return {
+    ...DEFAULT_MODEL,
+    motionMap: { ...DEFAULT_MODEL.motionMap },
+    expressionMap: { ...DEFAULT_MODEL.expressionMap },
+    interactionMap: cloneDefaultInteractionMap(),
+    rhythm: { ...DEFAULT_MODEL.rhythm },
+    gestures: {
+      ...DEFAULT_MODEL.gestures,
+      motionMap: { ...DEFAULT_MODEL.gestures.motionMap },
+    },
+  }
 }
+
+/** 每次调用都返回一份全新的默认配置，供初始化与 reset 共用 */
+function createInitialPersistedState(): PersistedAppState {
+  return {
+    ai: { ...DEFAULT_AI },
+    model: createDefaultModelConfig(),
+    layout: { ...DEFAULT_LAYOUT, particle: { ...DEFAULT_PARTICLE } },
+    environment: { ...DEFAULT_ENVIRONMENT },
+    voiceModel: { ...DEFAULT_VOICE_MODEL },
+    proactive: { ...DEFAULT_PROACTIVE },
+    lastActiveInteractionTime: 0,
+    budgets: { monthlyTotal: DEFAULT_BUDGETS.monthlyTotal, categoryLimits: {} },
+    savingGoals: [],
+    characters: { [DEFAULT_CHARACTER_ID]: { ...DEFAULT_CHARACTER } },
+    currentCharacterId: DEFAULT_CHARACTER_ID,
+  }
+}
+
+const INITIAL_STATE: PersistedAppState = createInitialPersistedState()
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -555,15 +650,32 @@ function cloneDefaultInteractionMap(): Record<string, InteractionConfig> {
   return result
 }
 
-/** 互动映射：保留模型真实部位对应的自定义键，缺失的默认键补空配置 */
+/**
+ * 互动映射：保留模型真实部位对应的自定义键。
+ *
+ * 旧版本会「缺失的默认键补空配置」，但设置面板现在允许用户删除映射项，
+ * 补回来会让删除操作在重启后无效。因此：
+ * - 没有该块（旧存档）→ 落默认 Head / Body / SwipeLeft / SwipeRight；
+ * - 有该块（哪怕空对象）→ 完全以用户保存的键为准。
+ */
 function mergeInteractionMap(persisted: unknown): Record<string, InteractionConfig> {
-  const result = cloneDefaultInteractionMap()
   if (!isRecord(persisted)) {
-    return result
+    return cloneDefaultInteractionMap()
   }
 
-  for (const [key, value] of Object.entries(persisted)) {
-    if (key.trim().length === 0 || !isRecord(value)) {
+  const result: Record<string, InteractionConfig> = {}
+  for (const [rawKey, value] of Object.entries(persisted)) {
+    if (Object.keys(result).length >= 100) {
+      break
+    }
+    const key = rawKey.trim().slice(0, 80)
+    if (
+      key.length === 0 ||
+      key === '__proto__' ||
+      key === 'constructor' ||
+      key === 'prototype' ||
+      !isRecord(value)
+    ) {
       continue
     }
     const motion = pickString(value['motion'], '').trim().slice(0, 80)
@@ -595,17 +707,34 @@ function mergeRhythm(persisted: unknown): RhythmConfig {
   }
 }
 
-/** 手势映射：允许空字符串（用户显式关闭某个手势），缺字段才回落默认值 */
-function mergeGestureMotionMap(persisted: unknown): Record<HandGestureKind, string> {
-  const result: Record<HandGestureKind, string> = { ...DEFAULT_GESTURES.motionMap }
+/**
+ * 手势映射：允许空字符串（用户显式关闭某个手势）。
+ *
+ * 键是开放集合：用户在设置面板里添加的自定义手势也必须完整保留。
+ * 只有「整块不存在」（旧存档）时才回落默认值；空对象代表用户删光了所有
+ * 映射，必须尊重用户意图而不是偷偷补回来。
+ */
+function mergeGestureMotionMap(persisted: unknown): Record<string, string> {
   if (!isRecord(persisted)) {
-    return result
+    return { ...DEFAULT_GESTURES.motionMap }
   }
-  for (const kind of HAND_GESTURE_KINDS) {
-    const value = persisted[kind]
-    if (typeof value === 'string') {
-      result[kind] = value.trim().slice(0, 80)
+
+  const result: Record<string, string> = {}
+  for (const [rawKey, rawValue] of Object.entries(persisted)) {
+    if (Object.keys(result).length >= 100) {
+      break
     }
+    const key = rawKey.trim().slice(0, 80)
+    if (
+      key.length === 0 ||
+      key === '__proto__' ||
+      key === 'constructor' ||
+      key === 'prototype' ||
+      typeof rawValue !== 'string'
+    ) {
+      continue
+    }
+    result[key] = rawValue.trim().slice(0, 80)
   }
   return result
 }
@@ -832,6 +961,91 @@ function mergeProactive(persisted: unknown): ProactiveConfig {
   }
 }
 
+function sanitizeCategoryLimits(value: unknown): Record<string, number> {
+  if (!isRecord(value)) {
+    return {}
+  }
+  const limits: Record<string, number> = {}
+  let count = 0
+  for (const [rawKey, rawAmount] of Object.entries(value)) {
+    if (count >= 40) {
+      break
+    }
+    const key = rawKey.trim().slice(0, 40)
+    if (
+      key.length === 0 ||
+      key === '__proto__' ||
+      key === 'constructor' ||
+      key === 'prototype'
+    ) {
+      continue
+    }
+    const amount = clampMoney(pickFiniteNumber(rawAmount, 0))
+    if (amount > 0) {
+      limits[key] = amount
+      count += 1
+    }
+  }
+  return limits
+}
+
+function mergeBudgets(persisted: unknown): BudgetConfig {
+  if (!isRecord(persisted)) {
+    return { ...DEFAULT_BUDGETS, categoryLimits: {} }
+  }
+  return {
+    monthlyTotal: clampMoney(pickFiniteNumber(persisted['monthlyTotal'], 0)),
+    categoryLimits: sanitizeCategoryLimits(persisted['categoryLimits']),
+  }
+}
+
+function mergeSavingGoals(persisted: unknown): SavingGoal[] {
+  if (!Array.isArray(persisted)) {
+    return []
+  }
+  const goals: SavingGoal[] = []
+  const ids = new Set<string>()
+  for (const raw of persisted.slice(0, 50)) {
+    if (!isRecord(raw)) {
+      continue
+    }
+    const id = typeof raw['id'] === 'string' ? raw['id'].trim().slice(0, 80) : ''
+    const title = typeof raw['title'] === 'string' ? raw['title'].trim().slice(0, 40) : ''
+    const targetAmount = clampMoney(pickFiniteNumber(raw['targetAmount'], 0))
+    if (id.length === 0 || title.length === 0 || targetAmount <= 0 || ids.has(id)) {
+      continue
+    }
+    const savedAmount = Math.min(
+      targetAmount,
+      clampMoney(pickFiniteNumber(raw['savedAmount'], 0)),
+    )
+    const deadline =
+      typeof raw['deadline'] === 'string' && raw['deadline'].trim().length > 0
+        ? raw['deadline'].trim().slice(0, 40)
+        : undefined
+    const goal: SavingGoal = {
+      id,
+      title,
+      targetAmount: roundMoney(targetAmount),
+      savedAmount: roundMoney(savedAmount),
+    }
+    if (deadline !== undefined) {
+      goal.deadline = deadline
+    }
+    ids.add(id)
+    goals.push(goal)
+  }
+  return goals
+}
+
+function createSavingGoalId(existing: readonly SavingGoal[]): string {
+  let id = `goal-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  while (existing.some((goal) => goal.id === id)) {
+    id = `goal-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  }
+  return id
+}
+
 function mergeCharacterProfile(
   persisted: unknown,
   fallback: CharacterProfile,
@@ -961,6 +1175,8 @@ const persistOptions: PersistOptions<AppState, PersistedAppState> = {
     voiceModel: state.voiceModel,
     proactive: state.proactive,
     lastActiveInteractionTime: state.lastActiveInteractionTime,
+    budgets: state.budgets,
+    savingGoals: state.savingGoals,
     characters: state.characters,
     currentCharacterId: state.currentCharacterId,
   }),
@@ -986,6 +1202,8 @@ const persistOptions: PersistOptions<AppState, PersistedAppState> = {
         0,
         pickFiniteNumber(persisted['lastActiveInteractionTime'], 0),
       ),
+      budgets: mergeBudgets(persisted['budgets']),
+      savingGoals: mergeSavingGoals(persisted['savingGoals']),
       characters,
       currentCharacterId,
     }
@@ -1038,6 +1256,20 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           voiceModel: { ...state.voiceModel, ...payload },
         })),
+      reset: () =>
+        set({
+          ...createInitialPersistedState(),
+          // 非持久化字段也一并回到干净的初始值：
+          // 它们描述的是「此刻的运行时」，恢复默认后不应该残留上一次的语音/更新状态。
+          voice: { ...DEFAULT_VOICE },
+          logs: [],
+          updateStatus: 'idle',
+          updateVersion: null,
+          currentMedia: { ...EMPTY_MEDIA_INFO },
+          weatherSuggestion: null,
+          expensePanelOpen: false,
+          expensePanelRefreshKey: 0,
+        }),
       setWeatherSuggestion: (suggestion) => set({ weatherSuggestion: suggestion }),
       setExpensePanelOpen: (open) => set({ expensePanelOpen: open }),
       openExpensePanel: () =>
@@ -1075,6 +1307,117 @@ export const useAppStore = create<AppState>()(
         set({
           lastActiveInteractionTime: Math.max(0, Math.trunc(at)),
         }),
+      updateBudgets: (payload) =>
+        set((state) => ({
+          budgets: {
+            monthlyTotal:
+              payload.monthlyTotal === undefined
+                ? state.budgets.monthlyTotal
+                : clampMoney(payload.monthlyTotal),
+            categoryLimits:
+              payload.categoryLimits === undefined
+                ? state.budgets.categoryLimits
+                : sanitizeCategoryLimits(payload.categoryLimits),
+          },
+        })),
+      clearBudgets: () =>
+        set({
+          budgets: { monthlyTotal: 0, categoryLimits: {} },
+        }),
+      addSavingGoal: (input) => {
+        let created: SavingGoal | null = null
+        set((state) => {
+          if (state.savingGoals.length >= 50) {
+            return state
+          }
+          const title = input.title.trim().slice(0, 40)
+          const targetAmount = clampMoney(input.targetAmount)
+          if (title.length === 0 || targetAmount <= 0) {
+            return state
+          }
+          const savedAmount = Math.min(
+            targetAmount,
+            clampMoney(input.savedAmount ?? 0),
+          )
+          const deadline =
+            typeof input.deadline === 'string' && input.deadline.trim().length > 0
+              ? input.deadline.trim().slice(0, 40)
+              : undefined
+          const goal: SavingGoal = {
+            id: createSavingGoalId(state.savingGoals),
+            title,
+            targetAmount: roundMoney(targetAmount),
+            savedAmount: roundMoney(savedAmount),
+          }
+          if (deadline !== undefined) {
+            goal.deadline = deadline
+          }
+          created = goal
+          return { savingGoals: [...state.savingGoals, goal] }
+        })
+        return created
+      },
+      depositToGoal: (id, amount) => {
+        let result: SavingDepositResult = {
+          ok: false,
+          goal: null,
+          deposited: 0,
+          completed: false,
+          message: '存钱目标不存在',
+        }
+        set((state) => {
+          const goal = state.savingGoals.find((item) => item.id === id)
+          if (goal === undefined) {
+            return state
+          }
+          const requested = roundMoney(amount)
+          if (!Number.isFinite(requested) || requested <= 0) {
+            result = {
+              ok: false,
+              goal,
+              deposited: 0,
+              completed: goal.savedAmount >= goal.targetAmount,
+              message: '存入金额必须大于 0',
+            }
+            return state
+          }
+
+          const remaining = roundMoney(goal.targetAmount - goal.savedAmount)
+          if (remaining <= 0) {
+            result = {
+              ok: true,
+              goal,
+              deposited: 0,
+              completed: true,
+              message: `「${goal.title}」已经达成目标啦`,
+            }
+            return state
+          }
+
+          // 防溢出：存入金额最多补齐剩余额度，savedAmount 永远不超过 targetAmount
+          const deposited = roundMoney(Math.min(requested, remaining))
+          const savedAmount = roundMoney(Math.min(goal.targetAmount, goal.savedAmount + deposited))
+          const completed = savedAmount >= goal.targetAmount
+          const updated: SavingGoal = { ...goal, savedAmount }
+          result = {
+            ok: true,
+            goal: updated,
+            deposited,
+            completed,
+            message: completed
+              ? `🎉 「${goal.title}」目标达成！已攒 ${formatMoney(savedAmount)}`
+              : `已向「${goal.title}」存入 ${formatMoney(deposited)}，当前 ${formatMoney(savedAmount)} / ${formatMoney(goal.targetAmount)}`,
+          }
+          return {
+            savingGoals: state.savingGoals.map((item) => (item.id === id ? updated : item)),
+          }
+        })
+        return result
+      },
+      deleteSavingGoal: (id) =>
+        set((state) => ({
+          savingGoals: state.savingGoals.filter((goal) => goal.id !== id),
+        })),
       addCharacter: (id, profile) =>
         set((state) => {
           if (id.length === 0 || state.characters[id] !== undefined) {

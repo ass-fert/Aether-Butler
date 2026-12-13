@@ -1,5 +1,9 @@
 import { useAppStore } from '@/store/useAppStore'
 import { dispatchPluginEvent } from '@/core/eventBus'
+import { triggerConfetti } from '@/core/celebration'
+import { getMonthlyExpenseSummary } from '@/core/financeService'
+import { formatMoney, roundMoney } from '@/core/money'
+import { ttsService } from '@/core/ttsService'
 import type { AIAction, AIResponse } from './aiService'
 import type { MailResult, MailSendPayload, MqttResult } from '../../shared/ipc'
 
@@ -42,6 +46,21 @@ function parseRecipient(value: unknown): string | null {
     return null
   }
   return trimmed
+}
+
+/** AI 常把金额写成字符串；统一收敛成 >0 的两位小数，非法返回 null */
+function parsePositiveAmount(value: unknown): number | null {
+  const numeric =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim().length > 0
+        ? Number(value)
+        : Number.NaN
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return null
+  }
+  const rounded = roundMoney(numeric)
+  return rounded > 0 ? rounded : null
 }
 
 /**
@@ -289,9 +308,126 @@ async function handleExpense(
       .catch((error: unknown) => {
         console.warn('[actionRouter] 写入记账记忆失败:', toMessage(error))
       })
+
+    await warnIfBudgetExceeded(categoryText, addMessage)
   } catch (error: unknown) {
     addMessage(`⚠️ 记账失败：${toMessage(error)}`)
   }
+}
+
+/**
+ * 记账后检查总预算 / 分类预算。
+ * 超支不是硬失败：已经落库的账不能回滚，但要用动作 + TTS + 聊天提示让用户看见。
+ */
+async function warnIfBudgetExceeded(
+  category: string,
+  addMessage: (message: string) => void,
+): Promise<void> {
+  try {
+    const { budgets } = useAppStore.getState()
+    const monthlyLimit = budgets.monthlyTotal
+    const categoryLimit = budgets.categoryLimits[category] ?? 0
+    if (monthlyLimit <= 0 && categoryLimit <= 0) {
+      return
+    }
+
+    const summary = await getMonthlyExpenseSummary()
+    const totalOver = monthlyLimit > 0 && summary.total > monthlyLimit
+    const categorySpent = summary.byCategory[category] ?? 0
+    const categoryOver = categoryLimit > 0 && categorySpent > categoryLimit
+    if (!totalOver && !categoryOver) {
+      return
+    }
+
+    const parts: string[] = []
+    if (totalOver) {
+      parts.push(
+        `本月已花 ${formatMoney(summary.total)}，超过总预算 ${formatMoney(monthlyLimit)}`,
+      )
+    }
+    if (categoryOver) {
+      parts.push(
+        `「${category}」已花 ${formatMoney(categorySpent)}，超过分类预算 ${formatMoney(categoryLimit)}`,
+      )
+    }
+    const warning = `${parts.join('；')}。要不要一起看看哪些开销可以先缓一缓？`
+    addMessage(`⚠️ ${warning}`)
+    ttsService.speak(warning)
+
+    const motion = totalOver ? 'Surprised' : 'Sad'
+    await applyMotion(motion)
+    await applyExpression(motion)
+  } catch (error: unknown) {
+    console.warn('[actionRouter] 预算检查失败:', toMessage(error))
+  }
+}
+
+async function handleCreateSavingGoal(
+  action: AIAction,
+  addMessage: (message: string) => void,
+): Promise<void> {
+  const payload = action.payload ?? {}
+  const rawTitle = payload['title'] ?? payload['name']
+  const title = isNonEmptyString(rawTitle) ? rawTitle.trim().slice(0, 40) : ''
+  const targetAmount = parsePositiveAmount(payload['targetAmount'] ?? payload['target'])
+
+  if (title.length === 0 || targetAmount === null) {
+    addMessage('⚠️ 攒钱目标格式不对：需要标题和大于 0 的目标金额')
+    return
+  }
+
+  const goal = useAppStore.getState().addSavingGoal({ title, targetAmount })
+  if (goal === null) {
+    addMessage('⚠️ 攒钱目标创建失败：请检查标题、金额或目标数量上限')
+    return
+  }
+
+  addMessage(`🎯 已设定攒钱目标：${goal.title}，目标 ${formatMoney(goal.targetAmount)}`)
+  useAppStore.getState().openExpensePanel()
+}
+
+async function handleDepositSaving(
+  action: AIAction,
+  addMessage: (message: string) => void,
+): Promise<void> {
+  const payload = action.payload ?? {}
+  const rawKeyword = payload['titleKeyword'] ?? payload['title']
+  const keyword = isNonEmptyString(rawKeyword) ? rawKeyword.trim() : ''
+  const amount = parsePositiveAmount(payload['amount'])
+
+  if (amount === null) {
+    addMessage('⚠️ 存钱失败：金额必须大于 0')
+    return
+  }
+
+  const store = useAppStore.getState()
+  const goals = store.savingGoals
+  if (goals.length === 0) {
+    addMessage('⚠️ 还没有攒钱目标，先说一个想攒钱的东西吧')
+    return
+  }
+
+  const lowered = keyword.toLowerCase()
+  const target =
+    keyword.length === 0 && goals.length === 1
+      ? goals[0]
+      : goals.find((goal) => goal.title.toLowerCase().includes(lowered))
+  if (target === undefined) {
+    addMessage(`⚠️ 没找到标题包含「${keyword}」的攒钱目标`)
+    return
+  }
+
+  const result = store.depositToGoal(target.id, amount)
+  addMessage(result.ok ? `💰 ${result.message}` : `⚠️ ${result.message}`)
+  if (!result.ok || !result.completed || result.deposited <= 0) {
+    return
+  }
+
+  // 目标达成：Happy + 撒花 + 语音庆祝
+  triggerConfetti()
+  await applyMotion('Happy')
+  await applyExpression('Happy')
+  ttsService.speak(`目标达成！恭喜主人，${target.title}已经攒够了。`)
 }
 
 /**
@@ -334,6 +470,12 @@ export async function dispatchAction(
     case 'show_expenses':
       // 打开 + 递增刷新令牌：即使面板已经打开，也会重新拉取最新账目
       useAppStore.getState().openExpensePanel()
+      break
+    case 'create_saving_goal':
+      await handleCreateSavingGoal(action, addMessage)
+      break
+    case 'deposit_saving':
+      await handleDepositSaving(action, addMessage)
       break
     case 'none':
       break

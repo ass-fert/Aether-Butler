@@ -64,6 +64,54 @@
   .glass-panel-soft {
     @apply border border-white/40 bg-white/50 backdrop-blur-sm;
   }
+
+  /*
+   * 设置面板专用滚动条。
+   *
+   * Windows 默认滚动条在透明/毛玻璃背景上会露出一条灰白色轨道，非常显眼。
+   * 这里用 content-box 裁切 + 透明轨道，让滑块看起来像悬浮的胶囊；
+   * Firefox 走标准属性，Chromium/Electron 走伪元素。
+   */
+  .settings-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(31 123 232 / 0.32) transparent;
+    overscroll-behavior: contain;
+  }
+
+  .settings-scroll::-webkit-scrollbar {
+    width: 9px;
+    height: 9px;
+  }
+
+  .settings-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .settings-scroll::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background-clip: content-box;
+    background-color: rgb(27 42 65 / 0.18);
+  }
+
+  .settings-scroll::-webkit-scrollbar-thumb:hover {
+    background-color: rgb(31 123 232 / 0.42);
+  }
+
+  .settings-scroll::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  /* 搜索命中的表单项：outline 不参与布局，因此不会把内容顶动 */
+  .settings-search-hit {
+    background-color: rgb(254 243 199 / 0.55);
+    border-radius: 0.75rem;
+    outline: 2px solid rgb(251 191 36 / 0.85);
+    outline-offset: 2px;
+    transition:
+      outline-color 0.18s ease,
+      background-color 0.18s ease;
+  }
 }
 
 /* 细滚动条，避免 Windows 默认滚动条破坏透明观感 */
