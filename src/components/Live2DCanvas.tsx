@@ -17,6 +17,18 @@ import { isSleeping, useSleeping } from '@/core/sleepState'
 import { isWindowFocused, useWindowFocused } from '@/core/windowFocus'
 import { useAppStore } from '@/store/useAppStore'
 import type { ModelDescriptor } from '../../shared/ipc'
+import type { CapabilityStatus } from '../../shared/health'
+import { LIVE2D_DOWNLOAD_URL } from '../../shared/health'
+import {
+  collectHealthRendererContext,
+  HEALTH_REFRESH_EVENT,
+} from '@/core/healthContext'
+import {
+  deriveLive2DFallbackState,
+  ensureCubismCoreLoaded,
+  isLive2DSkippedInSession,
+  markLive2DSkippedInSession,
+} from '@/core/live2dFallback'
 
 /**
  * Live2D 画布（3.1 生命周期 / 3.2 加载 / 3.3 视线 / 5.1 动作注入 / 5.3 容器自适应）。
@@ -101,6 +113,47 @@ export interface Live2DCanvasProps {
   onGestureDetected?: (event: HandGestureEvent) => void
 }
 
+type Live2DFallbackState = 'checking' | 'ready' | 'guide' | 'skipped'
+
+interface Live2DFallbackInfo {
+  state: Live2DFallbackState
+  cubismCore: CapabilityStatus | null
+  live2d: CapabilityStatus | null
+  checkFailed: boolean
+  coreLoadFailed: boolean
+}
+
+function createInitialFallbackInfo(): Live2DFallbackInfo {
+  return {
+    state: isLive2DSkippedInSession() ? 'skipped' : 'checking',
+    cubismCore: null,
+    live2d: null,
+    checkFailed: false,
+    coreLoadFailed: false,
+  }
+}
+
+function describeFallbackGuide(info: Live2DFallbackInfo): string {
+  if (info.checkFailed) {
+    return '暂时无法读取 Live2D 状态；可在健康中心重试。'
+  }
+  if (info.coreLoadFailed) {
+    return 'Live2D 运行库文件已存在，但脚本加载失败；请重启应用后重试。'
+  }
+  const coreReady = info.cubismCore === 'ready'
+  const liveReady = info.live2d === 'ready'
+  if (!coreReady && !liveReady) {
+    return '未检测到 Live2D 运行库和可用模型。'
+  }
+  if (!coreReady) {
+    return '未检测到 Live2D 运行库（live2dcubismcore.min.js）。'
+  }
+  if (!liveReady) {
+    return '未检测到可用的 Live2D 模型。'
+  }
+  return 'Live2D 暂不可用。'
+}
+
 /**
  * 归一化模型路径。
  * 只在含空格时才 encodeURI —— 用户可能已经填了 %20，二次编码会变成 %2520 直接 404。
@@ -165,6 +218,11 @@ export default function Live2DCanvas({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [isLoading, setIsLoading] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
+  const [fallbackInfo, setFallbackInfo] = useState<Live2DFallbackInfo>(
+    createInitialFallbackInfo,
+  )
+  /** 只有为当前 modelUrl 完成健康检查后，才允许启动模型加载 */
+  const readyModelUrlRef = useRef<string | null>(null)
   const onInteractionRef = useRef<Live2DCanvasProps['onInteraction']>(onInteraction)
   const onCameraTrackErrorRef =
     useRef<Live2DCanvasProps['onCameraTrackError']>(onCameraTrackError)
@@ -218,6 +276,133 @@ export default function Live2DCanvas({
   const sleeping = useSleeping()
   // 窗口聚焦状态：失焦时降频而不是停表（用户可能只是切去查资料）
   const focused = useWindowFocused()
+
+  /**
+   * Batch E：先做只读健康检查，再决定是否启动 Live2D。
+   *
+   * - 缺运行库/模型时停在 guide，不初始化 Pixi，因此不会出现红框；
+   * - 健康中心手动重检会广播 HEALTH_REFRESH_EVENT，这里重新读取（不轮询）；
+   * - skip 是模块级会话状态，切换 3D 再切回仍保持 skipped。
+   */
+  useEffect(() => {
+    let active = true
+    let checkId = 0
+
+    const markSkipped = (): void => {
+      readyModelUrlRef.current = null
+      setFallbackInfo((previous) => ({
+        ...previous,
+        state: 'skipped',
+        checkFailed: false,
+        coreLoadFailed: false,
+      }))
+    }
+
+    const runCheck = async (reset: boolean): Promise<void> => {
+      const myCheckId = ++checkId
+      if (isLive2DSkippedInSession()) {
+        if (active && myCheckId === checkId) {
+          markSkipped()
+        }
+        return
+      }
+      if (reset) {
+        readyModelUrlRef.current = null
+        if (active) {
+          setFallbackInfo((previous) => ({
+            ...previous,
+            state: 'checking',
+            checkFailed: false,
+            coreLoadFailed: false,
+          }))
+        }
+      }
+      if (!active || myCheckId !== checkId) {
+        return
+      }
+
+      try {
+        const capabilities = await window.electronAPI.getHealthCapabilities(
+          collectHealthRendererContext(),
+        )
+        if (!active || myCheckId !== checkId) {
+          return
+        }
+        const core = capabilities.capabilities.find((item) => item.id === 'cubismCore')
+        const live = capabilities.capabilities.find((item) => item.id === 'live2d')
+        const checkFailed = core === undefined || live === undefined
+        let next = deriveLive2DFallbackState({
+          cubismCore: core?.status ?? null,
+          live2d: live?.status ?? null,
+          skipped: isLive2DSkippedInSession(),
+          checkFailed,
+        })
+        let coreLoadFailed = false
+        if (next === 'ready') {
+          const loaded = await ensureCubismCoreLoaded()
+          if (!active || myCheckId !== checkId) {
+            return
+          }
+          if (isLive2DSkippedInSession()) {
+            next = 'skipped'
+          } else if (!loaded) {
+            next = 'guide'
+            coreLoadFailed = true
+          }
+        }
+        if (!active || myCheckId !== checkId) {
+          return
+        }
+        if (next === 'skipped') {
+          markSkipped()
+          return
+        }
+        readyModelUrlRef.current = next === 'ready' ? modelUrl : null
+        setFallbackInfo({
+          state: next,
+          cubismCore: core?.status ?? null,
+          live2d: live?.status ?? null,
+          checkFailed,
+          coreLoadFailed,
+        })
+      } catch (checkError: unknown) {
+        if (!active || myCheckId !== checkId) {
+          return
+        }
+        if (isLive2DSkippedInSession()) {
+          markSkipped()
+          return
+        }
+        readyModelUrlRef.current = null
+        console.warn('[Live2DCanvas] 健康检查失败:', toMessage(checkError))
+        setFallbackInfo({
+          state: 'guide',
+          cubismCore: null,
+          live2d: null,
+          checkFailed: true,
+          coreLoadFailed: false,
+        })
+      }
+    }
+
+    void runCheck(true)
+    const handleRefresh = (): void => {
+      void runCheck(false)
+    }
+    window.addEventListener(HEALTH_REFRESH_EVENT, handleRefresh)
+    return () => {
+      active = false
+      window.removeEventListener(HEALTH_REFRESH_EVENT, handleRefresh)
+    }
+  }, [modelUrl])
+
+  // 非 ready 状态不保留旧红框错误；引导卡/跳过状态只展示对应 UI。
+  useEffect(() => {
+    if (fallbackInfo.state !== 'ready') {
+      setError(null)
+      setIsLoading(false)
+    }
+  }, [fallbackInfo.state])
 
   /**
    * 渲染节流（Sprint 8.2）。
@@ -335,7 +520,7 @@ export default function Live2DCanvas({
    *
    * 上一状态的监听由 React 在 effect 重跑前自动执行 cleanup，removeEventListener
    * 与 addEventListener 用的是同一个函数引用，不会残留「僵尸监听」。
-   */
+  */
   useEffect(() => {
     const container = containerRef.current
     if (container === null) {
@@ -521,6 +706,12 @@ export default function Live2DCanvas({
   }, [cameraTrack, updateModel])
 
   useEffect(() => {
+    // 只有健康检查确认当前 modelUrl 的 live2d/core 均 ready 才启动 Pixi。
+    // 用 ref 比较 modelUrl，避免换模型时第一个 commit 仍沿用上一个 ready 状态。
+    if (fallbackInfo.state !== 'ready' || readyModelUrlRef.current !== modelUrl) {
+      return
+    }
+
     const container = containerRef.current
     if (container === null) {
       return
@@ -1216,14 +1407,107 @@ export default function Live2DCanvas({
         console.error('[Live2DCanvas] PixiJS 销毁失败:', toMessage(destroyError))
       }
     }
-    // modelUrl 变化 = 用户换了模型路径，必须重建画布；其它配置变化不应触发
-  }, [modelUrl])
+    // modelUrl 变化 = 用户换了模型路径，fallback ready 后才允许重建画布
+  }, [modelUrl, fallbackInfo.state])
+
+  const openFallbackDir = (target: 'cubismCore' | 'live2dModels'): void => {
+    void window.electronAPI
+      .openHealthDir(target)
+      .then((ok) => {
+        if (!ok) {
+          console.warn('[Live2DCanvas] 打开 Live2D 目录失败:', target)
+        }
+      })
+      .catch((openError: unknown) => {
+        console.warn('[Live2DCanvas] 打开 Live2D 目录异常:', toMessage(openError))
+      })
+  }
+
+  const handleDownloadCore = (): void => {
+    void window.electronAPI
+      .openExternal(LIVE2D_DOWNLOAD_URL)
+      .then((ok) => {
+        if (!ok) {
+          console.warn('[Live2DCanvas] 无法打开 Live2D 下载指引')
+        }
+      })
+      .catch((openError: unknown) => {
+        console.warn('[Live2DCanvas] 打开 Live2D 下载指引异常:', toMessage(openError))
+      })
+  }
+
+  const handleSkipLive2D = (): void => {
+    markLive2DSkippedInSession()
+    readyModelUrlRef.current = null
+    setFallbackInfo((previous) => ({
+      ...previous,
+      state: 'skipped',
+      checkFailed: false,
+      coreLoadFailed: false,
+    }))
+  }
+
+  const guideHint = fallbackInfo.checkFailed
+    ? '可在健康中心重新检查；聊天、记账、提醒与语音仍可正常使用。'
+    : fallbackInfo.coreLoadFailed
+      ? '请重启应用后重试；聊天、记账、提醒与语音仍可正常使用。'
+      : '补齐文件后可重启应用，或在健康中心重新检查；聊天、记账、提醒与语音仍可正常使用。'
 
   return (
     <div className="pointer-events-auto absolute inset-0 h-full w-full">
       <div ref={containerRef} className="absolute inset-0 h-full w-full" />
 
-      {isLoading ? (
+      {fallbackInfo.state === 'guide' ? (
+        <div className="absolute inset-0 flex items-center justify-center px-6">
+          <div className="max-w-[86%] rounded-2xl border border-white/70 bg-white/80 px-5 py-4 text-center shadow-lg backdrop-blur-md">
+            <p className="text-sm font-semibold tracking-wide text-ink">Live2D 未就绪</p>
+            <p className="mt-1 break-words text-[11px] leading-relaxed text-ink-soft">
+              {describeFallbackGuide(fallbackInfo)}
+            </p>
+            <p className="mt-2 text-[10px] leading-relaxed text-ink-faint">
+              {guideHint}
+            </p>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  openFallbackDir('live2dModels')
+                }}
+                className="rounded-xl border border-white/70 bg-white/70 px-3 py-1.5 text-[11px] font-semibold text-ink-soft transition-colors hover:bg-white/90"
+              >
+                打开模型目录
+              </button>
+              {fallbackInfo.cubismCore !== 'ready' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    openFallbackDir('cubismCore')
+                  }}
+                  className="rounded-xl border border-white/70 bg-white/70 px-3 py-1.5 text-[11px] font-semibold text-ink-soft transition-colors hover:bg-white/90"
+                >
+                  打开运行库目录
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={handleDownloadCore}
+                className="rounded-xl bg-halo-500 px-3 py-1.5 text-[11px] font-semibold text-white shadow-card transition-opacity hover:bg-halo-600"
+              >
+                下载指引
+              </button>
+              <button
+                type="button"
+                onClick={handleSkipLive2D}
+                className="rounded-xl px-2.5 py-1.5 text-[11px] font-semibold text-ink-faint transition-colors hover:bg-white/70 hover:text-ink-soft"
+              >
+                跳过（纯聊天模式）
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {fallbackInfo.state === 'ready' && isLoading ? (
         <div
           role="status"
           aria-live="polite"
@@ -1235,7 +1519,7 @@ export default function Live2DCanvas({
         </div>
       ) : null}
 
-      {error !== null ? (
+      {fallbackInfo.state === 'ready' && error !== null ? (
         <div className="absolute inset-0 flex items-center justify-center px-6">
           <div className="max-w-[80%] rounded-2xl border border-red-300/70 bg-red-50/90 px-5 py-4 text-center shadow-lg">
             <p className="text-sm font-semibold text-red-600">模型加载失败</p>
