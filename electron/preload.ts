@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
 import {
   AI_STREAM_CHUNK_CHANNEL,
+  FOCUS_ENDED_CHANNEL,
   HEARTBEAT_CHANNEL,
   IPC_CHANNELS,
   LAN_MESSAGE_CHANNEL,
@@ -17,6 +18,9 @@ import {
   type AiKeyOperationResult,
   type AiKeyStatusResult,
   type AiStreamChunkPayload,
+  type FocusCancelResult,
+  type FocusEndedPayload,
+  type FocusStartResult,
   type AppInfo,
   type ButlerApi,
   type CategoryExpenseTotal,
@@ -102,6 +106,7 @@ type HeartbeatListener = (trigger: HeartbeatTrigger) => void
 type MediaListener = (media: MediaInfo) => void
 type PluginEventListener = (payload: PluginEmitPayload) => void
 type AiStreamChunkListener = (payload: AiStreamChunkPayload) => void
+type FocusEndedListener = (payload: FocusEndedPayload) => void
 
 /** 每个通道只向 ipcRenderer 注册一次，内部用 Set 分发，避免重复挂载累积监听器 */
 const sleepListeners = new Set<Listener>()
@@ -114,6 +119,7 @@ const pluginEventListeners = new Set<PluginEventListener>()
 const lanMessageListeners = new Set<(envelope: LanMessageEnvelope) => void>()
 const lanStatusListeners = new Set<(status: LanRemoteStatus) => void>()
 const aiStreamChunkListeners = new Set<AiStreamChunkListener>()
+const focusEndedListeners = new Set<FocusEndedListener>()
 
 function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -211,6 +217,16 @@ function notifyAiStreamChunk(payload: AiStreamChunkPayload): void {
   }
 }
 
+function notifyFocusEnded(payload: FocusEndedPayload): void {
+  for (const listener of focusEndedListeners) {
+    try {
+      listener(payload)
+    } catch (error: unknown) {
+      console.error('[preload] 专注结束回调抛错:', error instanceof Error ? error.name : 'unknown')
+    }
+  }
+}
+
 const handleSleep: (event: IpcRendererEvent) => void = () => {
   notifyAll(sleepListeners)
 }
@@ -288,6 +304,16 @@ const handleAiStreamChunk: (event: IpcRendererEvent, payload: unknown) => void =
   }
 }
 
+const handleFocusEnded: (event: IpcRendererEvent, payload: unknown) => void = (
+  _event,
+  payload,
+) => {
+  const normalized = normalizeFocusEndedPayload(payload)
+  if (normalized !== null) {
+    notifyFocusEnded(normalized)
+  }
+}
+
 ipcRenderer.on(SYSTEM_CHANNELS.sleep, handleSleep)
 ipcRenderer.on(SYSTEM_CHANNELS.wake, handleWake)
 ipcRenderer.on(MQTT_STATUS_CHANNEL, handleMqttStatus)
@@ -298,6 +324,7 @@ ipcRenderer.on(PLUGIN_EVENT_CHANNEL, handlePluginEvent)
 ipcRenderer.on(LAN_MESSAGE_CHANNEL, handleLanMessage)
 ipcRenderer.on(LAN_STATUS_CHANNEL, handleLanStatus)
 ipcRenderer.on(AI_STREAM_CHUNK_CHANNEL, handleAiStreamChunk)
+ipcRenderer.on(FOCUS_ENDED_CHANNEL, handleFocusEnded)
 
 /** 注册监听：拒绝非函数入参，并返回可用于 useEffect 清理的取消函数 */
 function subscribe<T>(target: Set<T>, callback: T, channel: string): () => void {
@@ -1078,6 +1105,60 @@ function normalizeLanServerMessage(raw: unknown): LanServerMessage | null {
   return null
 }
 
+function normalizeFocusStartResult(raw: unknown): FocusStartResult {
+  if (!isRecord(raw)) {
+    return { ok: false, message: '主进程返回了非预期的专注结果' }
+  }
+  if (raw['ok'] === true) {
+    const startedAt = raw['startedAt']
+    const endsAt = raw['endsAt']
+    const minutes = raw['minutes']
+    if (
+      typeof startedAt === 'number' &&
+      Number.isFinite(startedAt) &&
+      typeof endsAt === 'number' &&
+      Number.isFinite(endsAt) &&
+      typeof minutes === 'number' &&
+      Number.isFinite(minutes)
+    ) {
+      return { ok: true, startedAt, endsAt, minutes }
+    }
+    return { ok: false, message: '主进程返回的专注结果不完整' }
+  }
+  const message =
+    typeof raw['message'] === 'string' && raw['message'].trim().length > 0
+      ? raw['message'].slice(0, 200)
+      : '开始专注失败'
+  return { ok: false, message }
+}
+
+function normalizeFocusCancelResult(raw: unknown): FocusCancelResult {
+  if (!isRecord(raw)) {
+    return { ok: false, cancelled: false }
+  }
+  return { ok: raw['ok'] === true, cancelled: raw['cancelled'] === true }
+}
+
+function normalizeFocusEndedPayload(raw: unknown): FocusEndedPayload | null {
+  if (!isRecord(raw)) {
+    return null
+  }
+  const startedAt = raw['startedAt']
+  const endedAt = raw['endedAt']
+  const minutes = raw['minutes']
+  if (
+    typeof startedAt !== 'number' ||
+    !Number.isFinite(startedAt) ||
+    typeof endedAt !== 'number' ||
+    !Number.isFinite(endedAt) ||
+    typeof minutes !== 'number' ||
+    !Number.isFinite(minutes)
+  ) {
+    return null
+  }
+  return { startedAt, endedAt, minutes }
+}
+
 /**
  * 白名单 API 实现。
  * 用 `satisfies` 与共享契约对齐：既拿到类型检查，又不会把实现细节写进契约。
@@ -1667,6 +1748,34 @@ const api = {
 
   onLanStatus: (callback: (status: LanRemoteStatus) => void): (() => void) =>
     subscribe(lanStatusListeners, callback, LAN_STATUS_CHANNEL),
+
+  focus: {
+    start: async (minutes: number): Promise<FocusStartResult> => {
+      try {
+        if (typeof minutes !== 'number' || !Number.isInteger(minutes)) {
+          return { ok: false, message: '专注时长必须是 1 到 180 分钟的整数。' }
+        }
+        const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.focusStart, { minutes })
+        return normalizeFocusStartResult(raw)
+      } catch (error: unknown) {
+        console.error('[preload] 开始专注失败:', toMessage(error))
+        return { ok: false, message: '无法与主进程通信，请重试。' }
+      }
+    },
+
+    cancel: async (): Promise<FocusCancelResult> => {
+      try {
+        const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.focusCancel)
+        return normalizeFocusCancelResult(raw)
+      } catch (error: unknown) {
+        console.error('[preload] 取消专注失败:', toMessage(error))
+        return { ok: false, cancelled: false }
+      }
+    },
+
+    onEnded: (callback: (payload: FocusEndedPayload) => void): (() => void) =>
+      subscribe(focusEndedListeners, callback, FOCUS_ENDED_CHANNEL),
+  },
 
   ai: {
     chat: async (payload: AiChatPayload): Promise<AiChatResult> => {

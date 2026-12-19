@@ -3,6 +3,7 @@ import { app, BrowserWindow, powerMonitor } from 'electron'
 import { MQTT_STATUS_CHANNEL, type MqttStatus } from '../shared/ipc'
 import { APP_ORIGIN, registerAppProtocol, registerAppScheme } from './appProtocol'
 import { disposeAiClients } from './aiClient'
+import { disposeFocusTimer } from './focusTimer'
 import { closeDatabase, initDatabase } from './db'
 import { registerIpcHandlers } from './ipc'
 import { disposeHeartbeat, initHeartbeat } from './heartbeat'
@@ -304,6 +305,8 @@ app.on('before-quit', () => {
   stopIdleWatch()
   // 中止所有在途 AI 请求：主进程退出后不允许继续占用连接/回调
   disposeAiClients()
+  // 清掉专注一次性定时器：退出后不再弹系统通知/广播
+  disposeFocusTimer()
   // 清掉更新定时器：否则退出流程里可能再发起一次 checkForUpdates
   disposeAutoUpdater()
   // 清掉主动心跳定时器：关闭应用后不允许再有任何触发源

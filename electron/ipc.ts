@@ -40,6 +40,7 @@ import { registerMediaIpc } from './mediaSession'
 import { registerPluginIpc } from './plugins'
 import { registerLanIpc } from './lanRemote'
 import { registerAiIpc } from './aiClient'
+import { registerFocusIpc } from './focusTimer'
 
 /**
  * IPC 注册（Sprint 6.1）。
@@ -140,6 +141,7 @@ export function registerIpcHandlers(): void {
   // 日志与自动更新各自把「主进程能力 + IPC」收在一个模块里，
   // 这里只负责在窗口创建前统一调用，避免忘了注册某条通道
   registerAiIpc()
+  registerFocusIpc()
   registerLoggerIpc()
   registerUpdaterIpc()
   registerHeartbeatIpc()

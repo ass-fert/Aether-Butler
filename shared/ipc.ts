@@ -85,6 +85,10 @@ export const IPC_CHANNELS = {
   aiClearKey: 'ai:clear-key',
   /** 一次性导入旧版渲染层 localStorage 中的 API Key（导入后由渲染层清除暂存） */
   aiImportLegacyKey: 'ai:import-legacy-key',
+  /** 开始一次专注计时（Batch B 最小实现） */
+  focusStart: 'focus:start',
+  /** 取消当前专注计时（撤销回执用，幂等） */
+  focusCancel: 'focus:cancel',
 } as const
 
 /** 主进程 → 渲染进程的单向事件名 */
@@ -116,6 +120,9 @@ export const LAN_STATUS_CHANNEL = 'lan:status'
 
 /** AI 流式响应片段：主进程 → 发起请求的渲染进程 */
 export const AI_STREAM_CHUNK_CHANNEL = 'ai:stream-chunk'
+
+/** 专注结束：主进程 → 所有渲染进程 */
+export const FOCUS_ENDED_CHANNEL = 'focus:ended'
 
 /**
  * MQTT 连接配置。
@@ -657,6 +664,29 @@ export interface AiApi {
   importLegacyKey: (apiKey: string) => Promise<AiKeyOperationResult>
 }
 
+/** 专注开始结果（Batch B） */
+export type FocusStartResult =
+  | { ok: true; startedAt: number; endsAt: number; minutes: number }
+  | { ok: false; message: string }
+
+/** 专注取消结果；cancelled=false 表示当前没有进行中的专注（幂等成功） */
+export interface FocusCancelResult {
+  ok: boolean
+  cancelled: boolean
+}
+
+export interface FocusEndedPayload {
+  startedAt: number
+  endedAt: number
+  minutes: number
+}
+
+export interface FocusApi {
+  start: (minutes: number) => Promise<FocusStartResult>
+  cancel: () => Promise<FocusCancelResult>
+  onEnded: (callback: (payload: FocusEndedPayload) => void) => Unsubscribe
+}
+
 /**
  * 暴露到 window.electronAPI 的全部能力（白名单）。
  * preload 用 satisfies 校验实现、renderer 用它做类型提示，两边共用同一份定义。
@@ -667,6 +697,9 @@ export interface ButlerApi {
 
   /** AI 对话与 API Key 能力；所有请求在网络层由主进程发起 */
   ai: AiApi
+
+  /** 专注计时（主进程一次性定时器 + 到点系统通知） */
+  focus: FocusApi
 
   /** 读取 MQTT 配置；密码字段会以 '***' 占位返回 */
   getMqttConfig: () => Promise<MqttConfig>
