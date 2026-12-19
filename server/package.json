@@ -1,0 +1,31 @@
+{
+  "name": "ai-butler-relay",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Minimal WebSocket relay for AI Butler desktop and mobile clients",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --import tsx --test tests/config.test.ts tests/logger.test.ts tests/tokenStore.test.ts tests/offlineQueue.test.ts tests/tokenCli.test.ts tests/relayServer.test.ts",
+    "token:create": "node dist/tokenCli.js create",
+    "token:list": "node dist/tokenCli.js list",
+    "token:revoke": "node dist/tokenCli.js revoke"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.3",
+    "@types/node": "^22.18.0",
+    "@types/ws": "^8.18.1",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.2"
+  }
+}
