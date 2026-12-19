@@ -184,6 +184,15 @@ export function useSystemIntegration(
     })
   }, [])
 
+  // 提醒调度器启动握手（Batch C）；旧 localReminders 迁移接入后会在迁移结束后调用
+  useEffect(() => {
+    const bridge = window.electronAPI
+    if (bridge === undefined) {
+      return
+    }
+    void bridge.reminders.startupReady()
+  }, [])
+
   // 休眠/唤醒：先停音频，再改状态；休眠时释放麦克风
   useEffect(() => {
     const bridge: ButlerApi | undefined = window.electronAPI

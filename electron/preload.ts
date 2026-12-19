@@ -10,6 +10,8 @@ import {
   MEDIA_CHANGED_CHANNEL,
   MQTT_STATUS_CHANNEL,
   PLUGIN_EVENT_CHANNEL,
+  REMINDER_MISSED_CHANNEL,
+  REMINDER_TRIGGERED_CHANNEL,
   SYSTEM_CHANNELS,
   UPDATE_STATUS_CHANNEL,
   WEATHER_CONDITIONS,
@@ -57,6 +59,9 @@ import {
   type PluginHookResult,
   type PluginInfo,
   type PluginListResult,
+  type ReminderMissedItem,
+  type ReminderMissedPayload,
+  type ReminderTriggeredPayload,
   type RendererLogLevel,
   type RendererLogPayload,
   type SmtpConfig,
@@ -108,6 +113,8 @@ type MediaListener = (media: MediaInfo) => void
 type PluginEventListener = (payload: PluginEmitPayload) => void
 type AiStreamChunkListener = (payload: AiStreamChunkPayload) => void
 type FocusEndedListener = (payload: FocusEndedPayload) => void
+type ReminderTriggeredListener = (payload: ReminderTriggeredPayload) => void
+type ReminderMissedListener = (payload: ReminderMissedPayload) => void
 
 /** 每个通道只向 ipcRenderer 注册一次，内部用 Set 分发，避免重复挂载累积监听器 */
 const sleepListeners = new Set<Listener>()
@@ -121,6 +128,11 @@ const lanMessageListeners = new Set<(envelope: LanMessageEnvelope) => void>()
 const lanStatusListeners = new Set<(status: LanRemoteStatus) => void>()
 const aiStreamChunkListeners = new Set<AiStreamChunkListener>()
 const focusEndedListeners = new Set<FocusEndedListener>()
+const reminderTriggeredListeners = new Set<ReminderTriggeredListener>()
+const reminderMissedListeners = new Set<ReminderMissedListener>()
+const pendingReminderTriggered: ReminderTriggeredPayload[] = []
+const pendingReminderMissed: ReminderMissedPayload[] = []
+const REMINDER_EVENT_BUFFER_LIMIT = 50
 
 function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -228,6 +240,40 @@ function notifyFocusEnded(payload: FocusEndedPayload): void {
   }
 }
 
+function notifyReminderTriggered(payload: ReminderTriggeredPayload): void {
+  if (reminderTriggeredListeners.size === 0) {
+    if (pendingReminderTriggered.length >= REMINDER_EVENT_BUFFER_LIMIT) {
+      pendingReminderTriggered.shift()
+    }
+    pendingReminderTriggered.push(payload)
+    return
+  }
+  for (const listener of reminderTriggeredListeners) {
+    try {
+      listener(payload)
+    } catch (error: unknown) {
+      console.error('[preload] 提醒到点回调抛错:', error instanceof Error ? error.name : 'unknown')
+    }
+  }
+}
+
+function notifyReminderMissed(payload: ReminderMissedPayload): void {
+  if (reminderMissedListeners.size === 0) {
+    if (pendingReminderMissed.length >= REMINDER_EVENT_BUFFER_LIMIT) {
+      pendingReminderMissed.shift()
+    }
+    pendingReminderMissed.push(payload)
+    return
+  }
+  for (const listener of reminderMissedListeners) {
+    try {
+      listener(payload)
+    } catch (error: unknown) {
+      console.error('[preload] 错过提醒回调抛错:', error instanceof Error ? error.name : 'unknown')
+    }
+  }
+}
+
 const handleSleep: (event: IpcRendererEvent) => void = () => {
   notifyAll(sleepListeners)
 }
@@ -315,6 +361,26 @@ const handleFocusEnded: (event: IpcRendererEvent, payload: unknown) => void = (
   }
 }
 
+const handleReminderTriggered: (event: IpcRendererEvent, payload: unknown) => void = (
+  _event,
+  payload,
+) => {
+  const normalized = normalizeReminderTriggeredPayload(payload)
+  if (normalized !== null) {
+    notifyReminderTriggered(normalized)
+  }
+}
+
+const handleReminderMissed: (event: IpcRendererEvent, payload: unknown) => void = (
+  _event,
+  payload,
+) => {
+  const normalized = normalizeReminderMissedPayload(payload)
+  if (normalized !== null) {
+    notifyReminderMissed(normalized)
+  }
+}
+
 ipcRenderer.on(SYSTEM_CHANNELS.sleep, handleSleep)
 ipcRenderer.on(SYSTEM_CHANNELS.wake, handleWake)
 ipcRenderer.on(MQTT_STATUS_CHANNEL, handleMqttStatus)
@@ -326,6 +392,8 @@ ipcRenderer.on(LAN_MESSAGE_CHANNEL, handleLanMessage)
 ipcRenderer.on(LAN_STATUS_CHANNEL, handleLanStatus)
 ipcRenderer.on(AI_STREAM_CHUNK_CHANNEL, handleAiStreamChunk)
 ipcRenderer.on(FOCUS_ENDED_CHANNEL, handleFocusEnded)
+ipcRenderer.on(REMINDER_TRIGGERED_CHANNEL, handleReminderTriggered)
+ipcRenderer.on(REMINDER_MISSED_CHANNEL, handleReminderMissed)
 
 /** 注册监听：拒绝非函数入参，并返回可用于 useEffect 清理的取消函数 */
 function subscribe<T>(target: Set<T>, callback: T, channel: string): () => void {
@@ -335,6 +403,48 @@ function subscribe<T>(target: Set<T>, callback: T, channel: string): () => void 
   target.add(callback)
   return () => {
     target.delete(callback)
+  }
+}
+
+function subscribeReminderTriggered(
+  callback: (payload: ReminderTriggeredPayload) => void,
+): () => void {
+  if (typeof callback !== 'function') {
+    throw new TypeError('[preload] reminder:triggered 的监听器必须是函数')
+  }
+  reminderTriggeredListeners.add(callback)
+  if (pendingReminderTriggered.length > 0) {
+    const buffered = pendingReminderTriggered.splice(0, pendingReminderTriggered.length)
+    for (const payload of buffered) {
+      try {
+        callback(payload)
+      } catch (error: unknown) {
+        console.error('[preload] 提醒到点回调抛错:', error instanceof Error ? error.name : 'unknown')
+      }
+    }
+  }
+  return () => {
+    reminderTriggeredListeners.delete(callback)
+  }
+}
+
+function subscribeReminderMissed(callback: (payload: ReminderMissedPayload) => void): () => void {
+  if (typeof callback !== 'function') {
+    throw new TypeError('[preload] reminder:missed 的监听器必须是函数')
+  }
+  reminderMissedListeners.add(callback)
+  if (pendingReminderMissed.length > 0) {
+    const buffered = pendingReminderMissed.splice(0, pendingReminderMissed.length)
+    for (const payload of buffered) {
+      try {
+        callback(payload)
+      } catch (error: unknown) {
+        console.error('[preload] 错过提醒回调抛错:', error instanceof Error ? error.name : 'unknown')
+      }
+    }
+  }
+  return () => {
+    reminderMissedListeners.delete(callback)
   }
 }
 
@@ -1165,6 +1275,44 @@ function normalizeFocusEndedPayload(raw: unknown): FocusEndedPayload | null {
   return { startedAt, endedAt, minutes }
 }
 
+function normalizeReminderTriggeredPayload(raw: unknown): ReminderTriggeredPayload | null {
+  if (!isRecord(raw)) {
+    return null
+  }
+  const id = raw['id']
+  const title = raw['title']
+  const dueAt = raw['dueAt']
+  if (
+    typeof id !== 'string' ||
+    id.trim().length === 0 ||
+    typeof title !== 'string' ||
+    title.trim().length === 0 ||
+    typeof dueAt !== 'number' ||
+    !Number.isFinite(dueAt)
+  ) {
+    return null
+  }
+  return {
+    id: id.slice(0, 80),
+    title: title.slice(0, 200),
+    dueAt: Math.trunc(dueAt),
+  }
+}
+
+function normalizeReminderMissedPayload(raw: unknown): ReminderMissedPayload | null {
+  if (!isRecord(raw) || !Array.isArray(raw['items'])) {
+    return null
+  }
+  const items: ReminderMissedItem[] = []
+  for (const item of raw['items'].slice(0, 200)) {
+    const normalized = normalizeReminderTriggeredPayload(item)
+    if (normalized !== null) {
+      items.push(normalized)
+    }
+  }
+  return items.length === 0 ? null : { items }
+}
+
 /**
  * 白名单 API 实现。
  * 用 `satisfies` 与共享契约对齐：既拿到类型检查，又不会把实现细节写进契约。
@@ -1779,6 +1927,24 @@ const api = {
 
   onLanStatus: (callback: (status: LanRemoteStatus) => void): (() => void) =>
     subscribe(lanStatusListeners, callback, LAN_STATUS_CHANNEL),
+
+  reminders: {
+    onTriggered: (callback: (payload: ReminderTriggeredPayload) => void): (() => void) =>
+      subscribeReminderTriggered(callback),
+
+    onMissed: (callback: (payload: ReminderMissedPayload) => void): (() => void) =>
+      subscribeReminderMissed(callback),
+
+    startupReady: async (): Promise<boolean> => {
+      try {
+        const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.remindersStartupReady)
+        return raw === true
+      } catch (error: unknown) {
+        console.error('[preload] 通知提醒调度器就绪失败:', toMessage(error))
+        return false
+      }
+    },
+  },
 
   focus: {
     start: async (minutes: number): Promise<FocusStartResult> => {

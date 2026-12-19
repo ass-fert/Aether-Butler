@@ -4,6 +4,7 @@ import { MQTT_STATUS_CHANNEL, type MqttStatus } from '../shared/ipc'
 import { APP_ORIGIN, registerAppProtocol, registerAppScheme } from './appProtocol'
 import { disposeAiClients } from './aiClient'
 import { disposeFocusTimer } from './focusTimer'
+import { disposeReminderScheduler, initReminderScheduler } from './reminderScheduler'
 import { closeDatabase, initDatabase } from './db'
 import { registerIpcHandlers } from './ipc'
 import { disposeHeartbeat, initHeartbeat } from './heartbeat'
@@ -264,6 +265,7 @@ async function bootstrap(): Promise<void> {
   })
 
   mainWindow = createMainWindow()
+  initReminderScheduler()
   if (databaseInitError !== null) {
     // 不 await：错误对话框不能阻塞主进程继续启动；聊天/静默/专注等不依赖 DB 的能力保持可用
     void dialog.showMessageBox(mainWindow, {
@@ -318,6 +320,8 @@ app.on('before-quit', () => {
   disposeAiClients()
   // 清掉专注一次性定时器：退出后不再弹系统通知/广播
   disposeFocusTimer()
+  // 清掉提醒调度器的轮询与精确 timeout；必须在关库之前
+  disposeReminderScheduler()
   // 清掉更新定时器：否则退出流程里可能再发起一次 checkForUpdates
   disposeAutoUpdater()
   // 清掉主动心跳定时器：关闭应用后不允许再有任何触发源

@@ -90,6 +90,8 @@ export const IPC_CHANNELS = {
   focusStart: 'focus:start',
   /** 取消当前专注计时（撤销回执用，幂等） */
   focusCancel: 'focus:cancel',
+  /** 渲染层旧提醒迁移完成，调度器可开始首次检查 */
+  remindersStartupReady: 'reminders:startup-ready',
 } as const
 
 /** 主进程 → 渲染进程的单向事件名 */
@@ -124,6 +126,12 @@ export const AI_STREAM_CHUNK_CHANNEL = 'ai:stream-chunk'
 
 /** 专注结束：主进程 → 所有渲染进程 */
 export const FOCUS_ENDED_CHANNEL = 'focus:ended'
+
+/** 提醒到点：主进程 → 渲染进程 */
+export const REMINDER_TRIGGERED_CHANNEL = 'reminder:triggered'
+
+/** 上线时补发错过提醒：主进程 → 渲染进程 */
+export const REMINDER_MISSED_CHANNEL = 'reminder:missed'
 
 /**
  * MQTT 连接配置。
@@ -734,6 +742,30 @@ export interface FocusApi {
   onEnded: (callback: (payload: FocusEndedPayload) => void) => Unsubscribe
 }
 
+export interface ReminderTriggeredPayload {
+  id: string
+  title: string
+  dueAt: number
+}
+
+export interface ReminderMissedItem {
+  id: string
+  title: string
+  dueAt: number
+}
+
+export interface ReminderMissedPayload {
+  items: ReminderMissedItem[]
+}
+
+/** 提醒事件与启动握手（window.electronAPI.reminders） */
+export interface RemindersApi {
+  onTriggered: (callback: (payload: ReminderTriggeredPayload) => void) => Unsubscribe
+  onMissed: (callback: (payload: ReminderMissedPayload) => void) => Unsubscribe
+  /** 渲染层在旧 localReminders 迁移结束后调用；10s 超时后主进程也会自动开始 */
+  startupReady: () => Promise<boolean>
+}
+
 /**
  * 暴露到 window.electronAPI 的全部能力（白名单）。
  * preload 用 satisfies 校验实现、renderer 用它做类型提示，两边共用同一份定义。
@@ -747,6 +779,9 @@ export interface ButlerApi {
 
   /** 专注计时（主进程一次性定时器 + 到点系统通知） */
   focus: FocusApi
+
+  /** 提醒事件订阅与启动就绪（Batch C） */
+  reminders: RemindersApi
 
   /** 读取 MQTT 配置；密码字段会以 '***' 占位返回 */
   getMqttConfig: () => Promise<MqttConfig>
