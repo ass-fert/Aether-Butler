@@ -323,7 +323,7 @@ export interface AppState {
    *
    * 只放内存、不落盘：完整日志已经由主进程写进 userData/logs/renderer.log，
    * 这份缓存的价值是「即使 IPC/主进程日志暂时不可用，设置面板也能看到最近一次崩溃」，
-   * 以及「导出诊断日志」时把界面侧上下文一并带上。
+   * 以及「导出诊断包」时把界面侧上下文一并带上。
    */
   logs: string[]
   /** 自动更新状态；由主进程 update:status 推送驱动，不持久化 */

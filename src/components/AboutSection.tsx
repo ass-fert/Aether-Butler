@@ -2,6 +2,7 @@ import {
   CheckCircle2,
   Download,
   FileText,
+  FolderOpen,
   Info,
   Loader2,
   RefreshCw,
@@ -13,10 +14,13 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
+import { DiagnosticExportToast } from '@/components/DiagnosticExportToast'
+import { buildDiagnosticExportRequest } from '@/core/healthContext'
 import { applyUpdateEvent } from '@/core/updateStatus'
 import { useAppStore } from '@/store/useAppStore'
 import type {
   AppInfo,
+  LogExportResult,
   UpdateEvent,
   UpdateStatus,
 } from '../../shared/ipc'
@@ -64,9 +68,9 @@ function pickLogLines(lines: string[]): string[] {
  * 关于与诊断面板（Sprint 8.1 任务二 / 任务三）。
  *
  * 这里刻意不碰任何凭据：只展示版本、更新状态与日志路径。
- * 「导出诊断日志」会把 Zustand 里缓存的最近错误一并交给主进程落盘，
- * 然后用 shell.showItemInFolder 定位 main.log —— 用户可以直接把整个 logs
- * 目录拖给开发者，不需要再教他「按 Win+R 输入 %APPDATA%」。
+ * 「导出诊断包」会把前端异常缓存、主/渲染日志、能力状态与配置结构交给主进程，
+ * 脱敏后打包成 userData/exports/diagnostics-<timestamp>.zip；界面提示 ZIP 路径
+ * 并提供「打开所在目录」。日志目录入口仍独立保留。
  */
 export default function AboutSection({ themeColor, active }: AboutSectionProps): ReactElement {
   const logs = useAppStore((state) => state.logs)
@@ -78,6 +82,7 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
   const [updateDetail, setUpdateDetail] = useState<UpdateEvent | null>(null)
   const [busy, setBusy] = useState<BusyAction>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [exportResult, setExportResult] = useState<LogExportResult | null>(null)
 
   const noticeTimerRef = useRef<number | null>(null)
   const loadedRef = useRef<boolean>(false)
@@ -200,16 +205,38 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
 
   const handleExport = useCallback(async (): Promise<void> => {
     setBusy('export')
+    setExportResult(null)
     try {
-      // 把前端缓存一并交出去：主进程会把它们追加进 renderer.log 再定位文件夹
-      const result = await window.electronAPI.exportDiagnostics(useAppStore.getState().logs)
-      showNotice(result.ok ? 'success' : 'error', result.message)
+      const result = await window.electronAPI.exportDiagnostics(buildDiagnosticExportRequest())
+      if (result.ok) {
+        setNotice(null)
+        setExportResult(result)
+      } else {
+        showNotice('error', result.message)
+      }
     } catch (error: unknown) {
-      showNotice('error', `导出诊断日志失败：${toMessage(error)}`)
+      showNotice('error', `导出诊断包失败：${toMessage(error)}`)
     } finally {
       setBusy(null)
     }
   }, [showNotice])
+
+  const handleOpenDir = useCallback(
+    async (target: 'logs' | 'exports'): Promise<void> => {
+      try {
+        const ok = await window.electronAPI.openHealthDir(target)
+        if (!ok) {
+          showNotice('error', target === 'logs' ? '打开日志目录失败' : '打开导出目录失败')
+        }
+      } catch (error: unknown) {
+        showNotice(
+          'error',
+          `${target === 'logs' ? '打开日志目录' : '打开导出目录'}失败：${toMessage(error)}`,
+        )
+      }
+    },
+    [showNotice],
+  )
 
   const statusMeta = UPDATE_STATUS_META[updateStatus]
   const progress = updateDetail?.progress ?? null
@@ -322,7 +349,7 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
           </div>
         ) : null}
 
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
           <button
             type="button"
             disabled={checking || downloading || installing}
@@ -396,7 +423,8 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
             </h3>
             <p className="mt-1 text-[10px] leading-relaxed text-ink-faint">
               主进程 console / 未捕获异常写入 main.log，渲染进程异常写入 renderer.log，
-              两者都会在 5MB / 2MB 后自动轮转，不会无限增长。
+              两者都会在 5MB / 2MB 后自动轮转；导出诊断包会附带最近日志、能力状态、
+              数据库计数与配置结构，密钥、账号与路径均会脱敏。
             </p>
           </div>
           <span className="flex shrink-0 items-center gap-1 rounded-full border border-white/70 bg-white/60 px-2.5 py-1 text-[10px] text-ink-soft">
@@ -441,7 +469,17 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
             ) : (
               <FileText className="h-3.5 w-3.5" strokeWidth={2} />
             )}
-            导出诊断日志
+            {exporting ? '导出中…' : '导出诊断包'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void handleOpenDir('logs')
+            }}
+            className="flex items-center justify-center gap-1.5 rounded-xl border border-white/70 bg-white/70 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white/90"
+          >
+            <FolderOpen className="h-3.5 w-3.5" strokeWidth={2} />
+            打开日志目录
           </button>
           <button
             type="button"
@@ -488,6 +526,18 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
             {notice.text}
           </p>
         </div>
+      ) : null}
+
+      {exportResult !== null ? (
+        <DiagnosticExportToast
+          result={exportResult}
+          onOpenDir={() => {
+            void handleOpenDir('exports')
+          }}
+          onClose={() => {
+            setExportResult(null)
+          }}
+        />
       ) : null}
     </div>
   )

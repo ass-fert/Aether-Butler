@@ -1,11 +1,10 @@
-import { app, ipcMain, shell } from 'electron'
+import { app, ipcMain } from 'electron'
 import log from 'electron-log/main'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import {
   IPC_CHANNELS,
   type AppInfo,
-  type LogExportResult,
   type RendererLogPayload,
 } from '../shared/ipc'
 import { redactSensitiveText } from '../shared/redaction'
@@ -33,10 +32,6 @@ const MAX_RENDERER_LOG_SIZE = 2 * 1024 * 1024
 const MAX_MESSAGE_LENGTH = 8_000
 /** 单次堆栈上限 */
 const MAX_STACK_LENGTH = 20_000
-/** 诊断日志单行上限 */
-const MAX_DIAGNOSTIC_LINE_LENGTH = 8_000
-/** 一次导出最多携带多少行渲染进程缓存（Zustand 里本身只留 200 条） */
-const MAX_DIAGNOSTIC_LINES = 500
 /** 来源标记上限 */
 const MAX_SOURCE_LENGTH = 80
 
@@ -229,58 +224,6 @@ export function writeRendererLog(
   }
 }
 
-/**
- * 导出诊断日志：把前端缓存的最近日志追加进 renderer.log，
- * 然后让资源管理器定位 main.log（同一目录下能看到 renderer.log / main.old.log）。
- *
- * 不打包 zip 的原因：日志只有两三个文本文件，压缩没有收益，反而多一步解压；
- * 直接打开文件夹，用户可以把整个 logs 目录拖给开发者。
- */
-export function exportDiagnostics(
-  lines: string[],
-  knownSecrets: readonly string[] = collectLogSecrets(),
-): LogExportResult {
-  const safeLines = lines
-    .filter((line) => line.trim().length > 0)
-    .map((line) => redactSensitiveText(line, knownSecrets).slice(0, MAX_DIAGNOSTIC_LINE_LENGTH))
-    .slice(-MAX_DIAGNOSTIC_LINES)
-
-  try {
-    ensureLogDirectory()
-
-    if (safeLines.length > 0) {
-      const header = [
-        '',
-        '============================================================',
-        `[diagnostics] 渲染进程日志快照 ${new Date().toISOString()}`,
-        `[diagnostics] app=${app.getVersion()} electron=${process.versions.electron ?? 'unknown'} platform=${process.platform}`,
-        '============================================================',
-      ].join('\n')
-      fs.appendFileSync(rendererLogPath, `${header}\n${safeLines.join('\n')}\n`, 'utf8')
-    }
-
-    // main.log 只有在写过至少一条日志后才存在；这里补一条，保证 showItemInFolder 一定能定位到文件
-    if (!fs.existsSync(mainLogPath)) {
-      log.info('[diagnostics] 导出诊断日志时创建 main.log')
-    }
-
-    shell.showItemInFolder(mainLogPath)
-    return {
-      ok: true,
-      path: mainLogPath,
-      message: `已打开日志所在文件夹：${logDirPath}`,
-    }
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error)
-    log.error('[logger] 导出诊断日志失败:', message)
-    return {
-      ok: false,
-      path: logDirPath,
-      message: `导出失败：${message}（日志目录：${logDirPath}）`,
-    }
-  }
-}
-
 /** 供「关于」面板展示的运行时信息 */
 export function getAppInfo(): AppInfo {
   return {
@@ -296,6 +239,35 @@ export function getAppInfo(): AppInfo {
   }
 }
 
+export interface LogFilePaths {
+  dir: string
+  main: string
+  mainOld: string
+  renderer: string
+  rendererOld: string
+}
+
+/**
+ * 只读：诊断包读取 electron-log 当前文件与上一份轮转文件。
+ * electron-log 的轮转命名是 `<name>.old.<ext>`（main.log → main.old.log）。
+ */
+export function getLogFilePaths(): LogFilePaths {
+  const rotateOldName = (filePath: string): string => {
+    if (filePath.length === 0) {
+      return ''
+    }
+    const parsed = path.parse(filePath)
+    return path.join(parsed.dir, `${parsed.name}.old${parsed.ext}`)
+  }
+  return {
+    dir: logDirPath,
+    main: mainLogPath,
+    mainOld: rotateOldName(mainLogPath),
+    renderer: rendererLogPath,
+    rendererOld: rotateOldName(rendererLogPath),
+  }
+}
+
 /** 注册日志相关 IPC；由 electron/ipc.ts 的 registerIpcHandlers 统一调用 */
 export function registerLoggerIpc(): void {
   ipcMain.handle(IPC_CHANNELS.rendererError, (_event, raw: unknown): boolean => {
@@ -307,16 +279,6 @@ export function registerLoggerIpc(): void {
     writeRendererLog(payload)
     return true
   })
-
-  ipcMain.handle(
-    IPC_CHANNELS.exportDiagnostics,
-    (_event, raw: unknown): LogExportResult => {
-      const lines = Array.isArray(raw)
-        ? raw.filter((line): line is string => typeof line === 'string')
-        : []
-      return exportDiagnostics(lines)
-    },
-  )
 
   ipcMain.handle(IPC_CHANNELS.appInfo, (): AppInfo => getAppInfo())
 }

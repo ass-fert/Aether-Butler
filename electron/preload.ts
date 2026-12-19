@@ -84,6 +84,17 @@ import {
   normalizeAiKeyStatusResult,
   normalizeAiStreamChunkPayload,
 } from '../shared/aiProtocol'
+import {
+  normalizeDiagnosticExportRequest,
+  type DiagnosticExportRequest,
+} from '../shared/diagnostics'
+import {
+  isHealthOpenDirTarget,
+  normalizeHealthCapabilitiesResult,
+  type HealthCapabilitiesResult,
+  type HealthOpenDirTarget,
+  type HealthRendererContext,
+} from '../shared/health'
 
 /**
  * Sprint 13：先挂官方离线语音桥。
@@ -861,7 +872,7 @@ function normalizeLogExportResult(raw: unknown): LogExportResult {
   return {
     ok: raw['ok'] === true,
     path: typeof raw['path'] === 'string' ? raw['path'] : '',
-    message: typeof raw['message'] === 'string' ? raw['message'] : '导出诊断日志失败',
+    message: typeof raw['message'] === 'string' ? raw['message'] : '导出诊断包失败',
   }
 }
 
@@ -1676,6 +1687,34 @@ const api = {
     }
   },
 
+  getHealthCapabilities: async (
+    context?: HealthRendererContext,
+  ): Promise<HealthCapabilitiesResult> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(
+        IPC_CHANNELS.healthGetCapabilities,
+        context ?? null,
+      )
+      return normalizeHealthCapabilitiesResult(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 读取健康状态失败:', toMessage(error))
+      return normalizeHealthCapabilitiesResult(null)
+    }
+  },
+
+  openHealthDir: async (target: HealthOpenDirTarget): Promise<boolean> => {
+    try {
+      if (!isHealthOpenDirTarget(target)) {
+        return false
+      }
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.healthOpenDir, target)
+      return raw === true
+    } catch (error: unknown) {
+      console.error('[preload] 打开健康中心目录失败:', toMessage(error))
+      return false
+    }
+  },
+
   openExternal: async (url: string): Promise<boolean> => {
     try {
       if (typeof url !== 'string' || url.length === 0) {
@@ -1702,16 +1741,14 @@ const api = {
     }
   },
 
-  exportDiagnostics: async (lines: string[]): Promise<LogExportResult> => {
+  exportDiagnostics: async (request: DiagnosticExportRequest): Promise<LogExportResult> => {
     try {
-      const safeLines = Array.isArray(lines)
-        ? lines.filter((line): line is string => typeof line === 'string').slice(-500)
-        : []
-      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.exportDiagnostics, safeLines)
+      const safeRequest = normalizeDiagnosticExportRequest(request)
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.exportDiagnostics, safeRequest)
       return normalizeLogExportResult(raw)
     } catch (error: unknown) {
-      console.error('[preload] 导出诊断日志失败:', toMessage(error))
-      return { ok: false, path: '', message: `导出诊断日志失败：${toMessage(error)}` }
+      console.error('[preload] 导出诊断包失败:', toMessage(error))
+      return { ok: false, path: '', message: `导出诊断包失败：${toMessage(error)}` }
     }
   },
 

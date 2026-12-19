@@ -5,6 +5,13 @@
  * 禁止引入任何 Node / Electron 模块 —— 它会被打进 preload 与 renderer 两边的产物。
  */
 
+import type { DiagnosticExportRequest } from './diagnostics'
+import type {
+  HealthCapabilitiesResult,
+  HealthOpenDirTarget,
+  HealthRendererContext,
+} from './health'
+
 /** invoke 型通道名，集中管理避免主进程与 preload 各写一份字符串导致对不上 */
 export const IPC_CHANNELS = {
   mqttPublish: 'mqtt:publish',
@@ -32,8 +39,12 @@ export const IPC_CHANNELS = {
   openExternal: 'app:open-external',
   /** 渲染进程异常上报（ErrorBoundary / window.onerror / unhandledrejection） */
   rendererError: 'log:renderer-error',
-  /** 导出诊断日志：把渲染进程缓存刷进 renderer.log，并定位 main.log */
+  /** 导出脱敏诊断包（ZIP）：userData/exports/diagnostics-<timestamp>.zip */
   exportDiagnostics: 'log:export-diagnostics',
+  /** 健康中心只读能力聚合（返回 generatedAt + capabilities） */
+  healthGetCapabilities: 'health:get-capabilities',
+  /** 健康中心白名单目录打开（target 由主进程穷举，不接受任意路径） */
+  healthOpenDir: 'health:open-dir',
   /** 应用与运行时版本信息（关于面板） */
   appInfo: 'app:info',
   /** 恢复默认设置后重启应用（app.relaunch） */
@@ -457,7 +468,7 @@ export interface RendererLogPayload {
   at: number
 }
 
-/** 诊断日志导出结果：ok=false 时 path 是期望的日志目录，便于用户手动去找 */
+/** 诊断包导出结果：成功时 path 是 ZIP 绝对路径；失败时 path 是导出目录 */
 export interface LogExportResult {
   ok: boolean
   path: string
@@ -858,16 +869,28 @@ export interface ButlerApi {
   openVoiceModelDir: () => Promise<boolean>
 
   /**
+   * 只读健康检查：主进程聚合 17 项能力状态（含新增 ai）。
+   * 上下文缺失或非法时，仅渲染层相关的 live2d/3d/语音/RAG/AI 能力降级，绝不上报密钥。
+   */
+  getHealthCapabilities: (
+    context?: HealthRendererContext,
+  ) => Promise<HealthCapabilitiesResult>
+
+  /** 打开健康中心白名单目录（cubismCore / live2dModels / logs / exports） */
+  openHealthDir: (target: HealthOpenDirTarget) => Promise<boolean>
+
+  /**
    * 用系统默认浏览器打开一个 https 链接。
-   * 主进程只放行模型托管站（huggingface.co / github.com 等），其它域名一律拒绝。
+   * 主进程只放行模型托管站（huggingface.co / github.com 等）与 Live2D 官方
+   * SDK 下载页（www.live2d.com），其它域名一律拒绝。
    */
   openExternal: (url: string) => Promise<boolean>
 
   /** 上报渲染进程异常；主进程写入 userData/logs/renderer.log */
   reportRendererError: (payload: RendererLogPayload) => Promise<boolean>
 
-  /** 把渲染进程缓存的日志刷进 renderer.log，并在资源管理器中定位 main.log */
-  exportDiagnostics: (lines: string[]) => Promise<LogExportResult>
+  /** 生成脱敏诊断 ZIP 到 userData/exports，并返回 ZIP 路径 */
+  exportDiagnostics: (request: DiagnosticExportRequest) => Promise<LogExportResult>
 
   /** 读取版本与运行时信息（关于面板） */
   getAppInfo: () => Promise<AppInfo>

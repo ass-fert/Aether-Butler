@@ -48,6 +48,8 @@ import { registerLanIpc } from './lanRemote'
 import { registerAiIpc } from './aiClient'
 import { registerFocusIpc } from './focusTimer'
 import { registerReminderSchedulerIpc } from './reminderScheduler'
+import { registerHealthIpc } from './capabilityRegistry'
+import { registerDiagnosticsIpc } from './diagnostics'
 
 /**
  * IPC 注册（Sprint 6.1）。
@@ -162,6 +164,8 @@ export function registerIpcHandlers(): void {
   registerMediaIpc()
   registerPluginIpc()
   registerLanIpc()
+  registerHealthIpc()
+  registerDiagnosticsIpc()
 
   // ---- 恢复默认设置后的重启 ----
   // 先把 IPC 回应发出去，再在下一轮事件循环重启；如果同步 app.exit(0)，
@@ -374,6 +378,7 @@ export function registerIpcHandlers(): void {
       'hf.co',
       'github.com',
       'objects.githubusercontent.com',
+      'www.live2d.com',
     ])
     if (!allowed.has(parsed.hostname)) {
       console.warn('[ipc] 拒绝打开非白名单外链:', parsed.hostname)
