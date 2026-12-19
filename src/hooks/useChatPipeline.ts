@@ -25,6 +25,7 @@ import {
   executeLocalCommand,
   type CommandUndoResult,
   type LocalCommandEnvironment,
+  type LocalCommandExecutionResult,
 } from '@/core/localCommandExecutor'
 import {
   parseLocalCommand,
@@ -130,6 +131,11 @@ const PLUGIN_ACTION_TYPES: readonly AIActionType[] = [
   'show_expenses',
   'create_saving_goal',
   'deposit_saving',
+  'add_task',
+  'complete_task',
+  'create_reminder',
+  'query_today_todo',
+  'query_today_expense',
   'none',
 ]
 
@@ -302,6 +308,34 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     [],
   )
 
+  /**
+   * 本地命令与 AI/插件动作共用的回执展示 / 撤销注册入口。
+   * - receipt 只以可序列化快照进入 messages；
+   * - undo 闭包只存在内存注册表；
+   * - 是否追加角色确认句由调用方决定（AI 动作不追加）。
+   */
+  const presentCommandResult = useCallback(
+    (
+      result: LocalCommandExecutionResult,
+      options: { appendConfirmation?: boolean } = {},
+    ): void => {
+      const receiptMessage: Message = {
+        id: createMessageId('receipt'),
+        role: 'system',
+        content: result.receipt.summary,
+        receipt: result.receipt,
+      }
+      setMessages((prev) => [...prev, receiptMessage])
+      if (result.undo !== undefined) {
+        undoRegistryRef.current.set(result.receipt.id, result.undo)
+      }
+      if (options.appendConfirmation === true && result.confirmation !== undefined) {
+        appendAssistantMessage(result.confirmation, 'never')
+      }
+    },
+    [appendAssistantMessage],
+  )
+
   const handleLive2DInteraction = useCallback(
     (dialogue: string): void => {
       appendAssistantMessage(dialogue, 'voice-enabled')
@@ -332,14 +366,19 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         await dispatchAction(
           { text: '', action: { type: action.type, payload: action.payload ?? {} } },
           addSystemMessage,
-          { source: 'plugin' },
+          {
+            source: 'plugin',
+            onReceipt: (result) => {
+              presentCommandResult(result)
+            },
+          },
         )
       }
       if (result.errors.length > 0) {
         console.warn('[plugin] onAIResponse 错误:', result.errors)
       }
     },
-    [addSystemMessage],
+    [addSystemMessage, presentCommandResult],
   )
 
   const handleTtsDrained = (): void => {
@@ -506,7 +545,11 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         })
 
         if (requestSeqRef.current !== requestId) {
-          await dispatchAction(parsed, addSystemMessage)
+          await dispatchAction(parsed, addSystemMessage, {
+            onReceipt: (result) => {
+              presentCommandResult(result)
+            },
+          })
           return
         }
 
@@ -529,7 +572,11 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
 
         rememberConversation(trimmed, finalContent)
 
-        await dispatchAction(parsed, addSystemMessage)
+        await dispatchAction(parsed, addSystemMessage, {
+          onReceipt: (result) => {
+            presentCommandResult(result)
+          },
+        })
         void handleAIResponsePlugins(parsed, finalContent, trimmed)
       } catch (error: unknown) {
         const aborted =
@@ -661,19 +708,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
           .catch(() => false)
       }
     }
-    const receiptMessage: Message = {
-      id: createMessageId('receipt'),
-      role: 'system',
-      content: result.receipt.summary,
-      receipt: result.receipt,
-    }
-    setMessages((prev) => [...prev, receiptMessage])
-    if (result.undo !== undefined) {
-      undoRegistryRef.current.set(result.receipt.id, result.undo)
-    }
-    if (result.confirmation !== undefined) {
-      appendAssistantMessage(result.confirmation, 'never')
-    }
+    presentCommandResult(result, { appendConfirmation: true })
   }
 
   const submitUserInput = async (

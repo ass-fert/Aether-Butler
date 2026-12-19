@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
-import { extractTextFromPartialJson, parseAIResponse } from '@/core/aiService'
+import {
+  buildCurrentTimePromptLine,
+  extractTextFromPartialJson,
+  parseAIResponse,
+} from '@/core/aiService'
 
 describe('extractTextFromPartialJson', () => {
   it('解析完整 JSON 的 text', () => {
@@ -65,6 +69,11 @@ describe('parseAIResponse：动作白名单', () => {
     'show_expenses',
     'create_saving_goal',
     'deposit_saving',
+    'add_task',
+    'complete_task',
+    'create_reminder',
+    'query_today_todo',
+    'query_today_expense',
     'none',
   ] as const
 
@@ -94,6 +103,18 @@ describe('parseAIResponse：动作白名单', () => {
       '{"text":"x","action":{"type":"add_expense","payload":{"amount":12,"desc":"午饭"}}}',
     )
     expect(goodPayload.action?.payload).toEqual({ amount: 12, desc: '午饭' })
+  })
+})
+
+describe('Prompt 时间上下文', () => {
+  it('包含本地时间字符串、星期、时区与 dueAt 格式说明，不注入 epoch 主格式', () => {
+    const line = buildCurrentTimePromptLine(new Date(2026, 11, 19, 16, 5, 0, 0))
+
+    expect(line).toContain('2026-12-19 16:05')
+    expect(line).toContain('星期六')
+    expect(line).toContain('时区')
+    expect(line).toContain('YYYY-MM-DD HH:mm')
+    expect(line).not.toMatch(/\b\d{13}\b/)
   })
 })
 

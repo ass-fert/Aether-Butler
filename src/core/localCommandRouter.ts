@@ -1,4 +1,5 @@
 import { parseTimeExpression } from './timeParser'
+import type { TaskPriority, TaskType } from '../../shared/ipc'
 
 /**
  * 本地优先指令路由（Batch B）。
@@ -64,7 +65,14 @@ export type LocalCommand =
       desc: string
       category: string
     })
-  | (LocalCommandBase & { kind: 'add_todo'; title: string })
+  | (LocalCommandBase & {
+      kind: 'add_todo'
+      title: string
+      /** 以下字段只由 AI 动作适配器填充；本地解析保持只传 title */
+      taskType?: TaskType
+      dueAt?: number | null
+      priority?: TaskPriority
+    })
   | (LocalCommandBase & { kind: 'complete_todo'; title: string })
   | (LocalCommandBase & { kind: 'query_today_expense' })
   | (LocalCommandBase & { kind: 'query_today_todo' })

@@ -5,6 +5,8 @@ import { getMonthlyExpenseSummary } from '@/core/financeService'
 import { formatMoney, roundMoney } from '@/core/money'
 import { ttsService } from '@/core/ttsService'
 import type { AIAction, AIResponse } from './aiService'
+import { routeAiTaskAction } from './aiTaskActionRouter'
+import type { LocalCommandEnvironment, LocalCommandExecutionResult } from './localCommandExecutor'
 import type { MailResult, MailSendPayload, MqttResult } from '../../shared/ipc'
 
 /**
@@ -26,10 +28,29 @@ export type ActionDispatchSource = 'ai' | 'plugin'
 export interface DispatchActionOptions {
   /** 动作来源：AI 回复（默认）或插件返回；会随 onActionTriggered 事件与日志记录 */
   source?: ActionDispatchSource
+  /**
+   * AI / 插件任务动作的回执 sink。
+   * 聊天流水线注入后会与本地命令共用同一回执展示与撤销注册表；缺省退回 addMessage。
+   */
+  onReceipt?: (result: LocalCommandExecutionResult) => void
 }
 
 function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** AI 任务/提醒动作只需要 DB 与时钟；不重复本地命令的 TTS/Live2D 副作用 */
+function createTaskActionEnvironment(): LocalCommandEnvironment {
+  return {
+    dbOperation: async (action, payload) => {
+      const bridge = typeof window === 'undefined' ? undefined : window.electronAPI
+      if (bridge === undefined) {
+        return { ok: false, error: '无法与主进程通信，请重试。' }
+      }
+      return bridge.dbOperation(action, payload)
+    },
+    now: () => Date.now(),
+  }
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -533,6 +554,21 @@ export async function dispatchAction(
     case 'deposit_saving':
       await handleDepositSaving(action, addMessage)
       break
+    case 'add_task':
+    case 'complete_task':
+    case 'create_reminder':
+    case 'query_today_todo':
+    case 'query_today_expense': {
+      const result = await routeAiTaskAction(action, createTaskActionEnvironment(), source)
+      if (result !== null) {
+        if (options.onReceipt !== undefined) {
+          options.onReceipt(result)
+        } else {
+          addMessage(result.receipt.summary)
+        }
+      }
+      break
+    }
     case 'none':
       break
     default: {

@@ -3,6 +3,9 @@ import type {
   FocusCancelResult,
   FocusStartResult,
   IpcResult,
+  RecordSource,
+  TaskPriority,
+  TaskType,
 } from '../../shared/ipc'
 import { formatMoney } from './money'
 import type { LocalCommand, LocalCommandKind } from './localCommandRouter'
@@ -55,6 +58,35 @@ export interface CommandUndoResult {
   message?: string
 }
 
+/** 供 AI 动作适配器使用的无副作用回执构造器 */
+export function createCommandFailureResult(summary: string): LocalCommandExecutionResult {
+  return {
+    ok: false,
+    receipt: {
+      id: createReceiptId(),
+      kind: 'failure',
+      summary,
+      tone: 'error',
+      undoable: false,
+      undone: false,
+    },
+  }
+}
+
+export function createCommandConfirmationResult(summary: string): LocalCommandExecutionResult {
+  return {
+    ok: false,
+    receipt: {
+      id: createReceiptId(),
+      kind: 'confirmation',
+      summary,
+      tone: 'info',
+      undoable: false,
+      undone: false,
+    },
+  }
+}
+
 export interface LocalCommandExecutionResult {
   ok: boolean
   receipt: LocalCommandReceipt
@@ -67,6 +99,8 @@ export interface LocalCommandExecutionResult {
 export interface ExecuteLocalCommandOptions {
   /** 原始输入通道是否为语音（用于 TTS 播报回执摘要；与 source 的 plugin 标记无关） */
   voiceInput?: boolean
+  /** AI / 插件动作的落库来源覆盖（本地命令由 command.source 透传） */
+  dbSource?: RecordSource
 }
 
 interface ReceiptDraft {
@@ -355,13 +389,33 @@ async function handleAddExpense(
 async function handleAddTodo(
   command: Extract<LocalCommand, { kind: 'add_todo' }>,
   env: LocalCommandEnvironment,
+  dbSource: RecordSource | undefined,
 ): Promise<ReceiptDraft> {
   if (command.title.length === 0) {
     return confirmationDraft(command)
   }
   let result: IpcResult
   try {
-    result = await env.dbOperation('add_task', { title: command.title })
+    const payload: {
+      title: string
+      type?: TaskType
+      dueAt?: number | null
+      priority?: TaskPriority
+      source?: RecordSource
+    } = { title: command.title }
+    if (command.taskType !== undefined) {
+      payload.type = command.taskType
+    }
+    if (command.dueAt !== undefined) {
+      payload.dueAt = command.dueAt
+    }
+    if (command.priority !== undefined) {
+      payload.priority = command.priority
+    }
+    if (dbSource !== undefined) {
+      payload.source = dbSource
+    }
+    result = await env.dbOperation('add_task', payload)
   } catch {
     return failure('添加待办失败，请稍后重试。')
   }
@@ -542,6 +596,7 @@ async function handleQueryTodayTodo(
 async function handleReminder(
   command: Extract<LocalCommand, { kind: 'create_reminder' }>,
   env: LocalCommandEnvironment,
+  dbSource: RecordSource | undefined,
 ): Promise<ReceiptDraft> {
   if (command.dueAt === null || command.title.length === 0) {
     return confirmationDraft(command)
@@ -551,7 +606,7 @@ async function handleReminder(
     return {
       ok: false,
       kind: 'confirmation',
-      summary: '提醒时间已经过去，请改用未来的时间。',
+      summary: '时间已过或格式无法识别，请重新说明。',
       tone: 'info',
       undoable: false,
     }
@@ -563,7 +618,7 @@ async function handleReminder(
       id: reminderId,
       title: command.title,
       dueAt,
-      ...(command.source === undefined ? {} : { source: command.source }),
+      ...(dbSource === undefined ? {} : { source: dbSource }),
     })
   } catch {
     return failure('设置提醒失败，请稍后重试。')
@@ -683,12 +738,13 @@ export async function executeLocalCommand(
 
   try {
     let draft: ReceiptDraft
+    const dbSource: RecordSource | undefined = options.dbSource ?? command.source
     switch (command.kind) {
       case 'add_expense':
         draft = await handleAddExpense(command, env)
         break
       case 'add_todo':
-        draft = await handleAddTodo(command, env)
+        draft = await handleAddTodo(command, env, dbSource)
         break
       case 'complete_todo':
         draft = await handleCompleteTodo(command, env)
@@ -700,7 +756,7 @@ export async function executeLocalCommand(
         draft = await handleQueryTodayTodo(env)
         break
       case 'create_reminder':
-        draft = await handleReminder(command, env)
+        draft = await handleReminder(command, env, dbSource)
         break
       case 'start_focus':
         draft = await handleStartFocus(command, env)

@@ -182,7 +182,10 @@ describe('LocalCommandExecutor：待办', () => {
     expect(result.receipt).toMatchObject({ kind: 'add_todo', tone: 'success', undoable: true })
     expect(result.receipt.summary).toBe('已添加待办：买牛奶')
     expect(result.confirmation).toBe('小春记下了。')
-    expect(dbOperation).toHaveBeenCalledWith('add_task', { title: '买牛奶' })
+    expect(dbOperation).toHaveBeenCalledWith('add_task', {
+      title: '买牛奶',
+      source: 'text',
+    })
 
     await expect(result.undo?.()).resolves.toEqual({ ok: true, message: '已撤销待办' })
     expect(dbOperation).toHaveBeenCalledWith('delete_task', { id: 7 })

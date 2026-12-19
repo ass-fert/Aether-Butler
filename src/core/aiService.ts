@@ -32,6 +32,11 @@ export type AIActionType =
   | 'show_expenses'
   | 'create_saving_goal'
   | 'deposit_saving'
+  | 'add_task'
+  | 'complete_task'
+  | 'create_reminder'
+  | 'query_today_todo'
+  | 'query_today_expense'
   | 'none'
 
 /** 动作载荷：形状由 type 决定，这一层只保证它是「对象」，不做业务校验 */
@@ -110,7 +115,7 @@ const JSON_PROTOCOL = [
   '你必须只输出一个合法的 json 对象，禁止输出 Markdown 代码块、禁止 ```json 包裹、禁止任何解释性文字。',
   'json 结构固定为：',
   '{"text": "对主人说的话", "motion": "动作名", "expression": "表情名", "action": {"type": "none", "payload": {}}}',
-  '其中 action.type 只能是以下七个枚举值之一：control_mqtt / send_email / add_expense / show_expenses / create_saving_goal / deposit_saving / none。',
+  '其中 action.type 只能是以下十二个枚举值之一：control_mqtt / send_email / add_expense / show_expenses / create_saving_goal / deposit_saving / add_task / complete_task / create_reminder / query_today_todo / query_today_expense / none。',
   '不允许自定义新的 action 类型；没有动作时 action.type 必须为 "none" 且 payload 为 {}。',
   '当用户要求把行程、简报、清单等内容「发送到我的邮箱」「发我邮箱」时，action.type 必须为 send_email，subject 放进 payload.subject，完整正文放进 payload.html；不要只在 text 里描述。',
   '这种情况下绝对不要在 payload 中填写 to，也不要追问「收件邮箱地址」：系统会自动发送到用户设置里绑定的默认邮箱。',
@@ -118,8 +123,38 @@ const JSON_PROTOCOL = [
   '当用户要求查看账单、花销统计、财务报告时，action.type 必须为 show_expenses，payload 为 {}，text 可为「好的主人，这是您的财务报告」。',
   '当主人想设定攒钱目标时，action.type 必须为 create_saving_goal，payload.title 为简短标题（如「换新手机」），payload.targetAmount 为数字目标金额。',
   '当主人想往已有攒钱目标存钱时，action.type 必须为 deposit_saving，payload.titleKeyword 为目标标题关键词，payload.amount 为数字金额。',
+  '当用户要求记待办、任务时，action.type 必须为 add_task；payload.title 必填；可选 payload.dueAt（本地时间字符串 YYYY-MM-DD HH:mm）、payload.priority（low / normal / high）、payload.type（todo / event）。',
+  '当用户要求完成某个待办时，action.type 必须为 complete_task；payload.title 必填且必须与已有待办标题完全一致；找不到或多条同名时系统会返回说明，不要编造成完成。',
+  '当用户要求到点提醒时，action.type 必须为 create_reminder；payload.title、payload.dueAt 必填；payload.dueAt 使用本地时间字符串 YYYY-MM-DD HH:mm，按当前本地时间换算；无法确定或时间已过去时不要编造时间。',
+  '当用户询问今天花了多少钱时，action.type 必须为 query_today_expense，payload 为 {}；不要自行编造金额或统计，系统会直接查询并返回回执。',
+  '当用户询问今天/还有什么待办时，action.type 必须为 query_today_todo，payload 为 {}；不要自行编造列表，系统会直接查询并返回回执。',
   '财务相关动作也要用温柔、简短的中文 text 说明你做了什么；如果支出会明显影响预算或攒钱目标，应在 text 中温柔提醒。',
 ].join('\n')
+
+const WEEKDAY_LABELS = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0')
+}
+
+/**
+ * 注入模型的时间上下文：只给本地时间字符串 + 星期 + 时区，不给 epoch 主格式，
+ * 避免小模型把毫秒时间戳算术作为主要输出路径。
+ */
+export function buildCurrentTimePromptLine(now: Date = new Date()): string {
+  let timeZone = '本地时区'
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (typeof resolved === 'string' && resolved.length > 0) {
+      timeZone = resolved
+    }
+  } catch {
+    // 某些运行环境没有 Intl 时区信息时继续使用兜底文案
+  }
+  const dateText = `${String(now.getFullYear())}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} ${pad2(now.getHours())}:${pad2(now.getMinutes())}`
+  const weekday = WEEKDAY_LABELS[now.getDay()] ?? ''
+  return `当前本地时间：${dateText}（${weekday}，时区 ${timeZone}）。涉及时间换算时以这个本地时间为准；dueAt 使用本地时间字符串 YYYY-MM-DD HH:mm。`
+}
 
 /** 判断是否是「主动取消」：Barge-in / 关闭语音时不应把它当成红色错误 */
 export function isAbortError(error: unknown): boolean {
@@ -231,6 +266,11 @@ const ACTION_TYPES: readonly AIActionType[] = [
   'show_expenses',
   'create_saving_goal',
   'deposit_saving',
+  'add_task',
+  'complete_task',
+  'create_reminder',
+  'query_today_todo',
+  'query_today_expense',
   'none',
 ]
 
@@ -445,6 +485,7 @@ export async function streamChat(
    */
   const weatherLine = buildWeatherPromptLine()
   const systemMessages: ChatMessage[] = [{ role: 'system', content: ai.prompt }]
+  systemMessages.push({ role: 'system', content: buildCurrentTimePromptLine() })
   if (weatherLine !== null) {
     systemMessages.push({ role: 'system', content: weatherLine })
   }
