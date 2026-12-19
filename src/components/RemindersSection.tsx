@@ -1,4 +1,4 @@
-import { CheckCircle2, Clock, Loader2, RefreshCw, Trash2, XCircle } from 'lucide-react'
+import { CheckCircle2, Clock, RefreshCw, Trash2, XCircle } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { SettingsSectionProps } from '@/components/settings/settingsTypes'
@@ -7,6 +7,7 @@ import {
   SettingsCard,
   SettingsInlineWarning,
 } from '@/components/settings/SettingsUi'
+import { Button, IconButton } from '@/components/ui'
 import type { DbStatus, RecordSource, ReminderRecord } from '../../shared/ipc'
 
 const SNOOZE_MS = 10 * 60_000
@@ -223,26 +224,22 @@ export default function RemindersSection({ active }: SettingsSectionProps): Reac
     <SettingsCard className="space-y-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold tracking-wide text-ink">提醒</p>
-          <p className="mt-0.5 text-[10px] leading-relaxed text-ink-faint">
+          <p className="text-title font-semibold tracking-wide text-main">提醒</p>
+          <p className="mt-0.5 text-caption leading-relaxed text-muted">
             到点由主进程发送系统通知；错过的提醒会在下次启动汇总提示。这里可推迟或删除。
           </p>
         </div>
-        <button
-          type="button"
+        <IconButton
+          label="刷新提醒"
+          variant="secondary"
+          size="sm"
+          loading={loading}
+          icon={<RefreshCw className="h-4 w-4" strokeWidth={2} />}
           onClick={() => {
             void load()
           }}
-          disabled={loading}
-          aria-label="刷新提醒"
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/70 bg-white/65 text-ink-soft transition-colors hover:bg-white disabled:opacity-50"
-        >
-          {loading ? (
-            <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-          ) : (
-            <RefreshCw className="h-4 w-4" strokeWidth={2} />
-          )}
-        </button>
+          className="shrink-0"
+        />
       </div>
 
       <SettingField
@@ -251,15 +248,15 @@ export default function RemindersSection({ active }: SettingsSectionProps): Reac
         hint="本地 SQLite 迁移失败时会降级为不可用，并保留迁移前备份；重启应用可重试迁移。"
       >
         {dbStatus === null ? (
-          <p className="text-[11px] text-ink-faint">读取中…</p>
+          <p className="text-caption text-muted">读取中…</p>
         ) : dbStatus.ok ? (
-          <p className="flex items-center gap-1.5 text-[11px] text-emerald-600">
+          <p className="flex items-center gap-1.5 text-caption text-success">
             <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
             数据库正常（schema v{String(dbStatus.schemaVersion)}）
           </p>
         ) : (
-          <div className="flex items-start gap-1.5 text-[11px]">
-            <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-500" strokeWidth={2} />
+          <div className="flex items-start gap-1.5 text-caption">
+            <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger" strokeWidth={2} />
             <SettingsInlineWarning>
               {dbStatus.message.length > 0 ? dbStatus.message : '数据库不可用'}
             </SettingsInlineWarning>
@@ -274,10 +271,10 @@ export default function RemindersSection({ active }: SettingsSectionProps): Reac
       >
         {error !== null ? <SettingsInlineWarning>{error}</SettingsInlineWarning> : null}
         {loading && reminders.length === 0 ? (
-          <p className="text-[11px] text-ink-faint">读取中…</p>
+          <p className="text-caption text-muted">读取中…</p>
         ) : null}
         {!loading && error === null && reminders.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-white/70 bg-white/50 px-4 py-6 text-center text-[11px] leading-relaxed text-ink-faint">
+          <div className="rounded-ui-lg border border-dashed border-border bg-surface-muted px-4 py-6 text-center text-caption leading-relaxed text-muted">
             暂无提醒。
             <br />
             在聊天里说「10 分钟后提醒我喝水」，或让 AI 帮你创建提醒。
@@ -288,14 +285,14 @@ export default function RemindersSection({ active }: SettingsSectionProps): Reac
             {reminders.map((reminder) => (
               <li
                 key={reminder.id}
-                className="rounded-2xl border border-white/70 bg-white/55 p-3"
+                className="rounded-ui-lg border border-border bg-surface p-3"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="break-words text-xs font-medium text-ink">
+                    <p className="break-words text-body font-medium text-main">
                       {reminder.title}
                     </p>
-                    <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-ink-faint">
+                    <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted">
                       <span className="inline-flex items-center gap-1">
                         <Clock className="h-3 w-3" strokeWidth={2} />
                         {formatDateTime(reminder.dueAt)}
@@ -305,27 +302,27 @@ export default function RemindersSection({ active }: SettingsSectionProps): Reac
                     </p>
                   </div>
                   <div className="flex shrink-0 flex-col items-end gap-1.5">
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       onClick={() => {
                         void handleSnooze(reminder.id)
                       }}
                       disabled={disabled}
-                      className="rounded-md border border-white/70 bg-white/85 px-2 py-1 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white disabled:opacity-50"
                     >
                       推迟 10 分钟
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      icon={<Trash2 className="h-3 w-3" strokeWidth={2} />}
                       onClick={() => {
                         void handleDelete(reminder.id)
                       }}
                       disabled={disabled}
-                      className="inline-flex items-center gap-1 rounded-md border border-rose-200/70 bg-white/85 px-2 py-1 text-[10px] font-medium text-rose-600 transition-colors hover:bg-white disabled:opacity-50"
                     >
-                      <Trash2 className="h-3 w-3" strokeWidth={2} />
                       删除
-                    </button>
+                    </Button>
                   </div>
                 </div>
               </li>

@@ -1,6 +1,7 @@
 export { Button, IconButton } from './Button'
 export type {
   ButtonAlign,
+  ButtonJustify,
   ButtonProps,
   ButtonSize,
   ButtonVariant,

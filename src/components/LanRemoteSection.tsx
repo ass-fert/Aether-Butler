@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { LanRemoteStatus } from '../../shared/ipc'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
+import { IconButton, Switch } from '@/components/ui'
 
 export interface LanRemoteSectionProps {
   themeColor: string
@@ -26,10 +27,7 @@ const OFFLINE_STATUS: LanRemoteStatus = {
  * 服务器完全由主进程管理，这里只做开关、状态展示与二维码。
  * Token 已经在二维码 URL 中；手机上打开页面后 WebSocket 会再次校验。
  */
-export default function LanRemoteSection({
-  themeColor,
-  active,
-}: LanRemoteSectionProps): ReactElement {
+export default function LanRemoteSection({ active }: LanRemoteSectionProps): ReactElement {
   const [status, setStatus] = useState<LanRemoteStatus>(OFFLINE_STATUS)
   const [busy, setBusy] = useState<boolean>(false)
   const [hint, setHint] = useState<string>('')
@@ -104,26 +102,15 @@ export default function LanRemoteSection({
               手机连接同一个 Wi-Fi，扫码后即可聊天、控制媒体、触发角色动作。
             </p>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={status.running}
-            aria-label="开启局域网遥控"
+          <Switch
+            checked={status.running}
+            label="开启局域网遥控"
             disabled={busy}
-            onClick={() => {
+            onChange={() => {
               void toggleServer()
             }}
-            className={`relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
-              status.running ? '' : 'bg-ink-faint/40'
-            }`}
-            style={status.running ? { backgroundColor: themeColor } : undefined}
-          >
-            <span
-              className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                status.running ? 'translate-x-[22px]' : 'translate-x-0.5'
-              }`}
-            />
-          </button>
+            className="mt-0.5"
+          />
         </div>
 
         <div className="flex items-center gap-2 rounded-xl bg-white/60 px-3 py-2">
@@ -173,18 +160,20 @@ export default function LanRemoteSection({
                 <p className="select-text min-w-0 flex-1 break-all rounded-lg bg-white/60 px-2.5 py-1.5 font-mono text-[10px] leading-relaxed text-ink-soft">
                   {status.url ?? '—'}
                 </p>
-                <button
+                <IconButton
                   type="button"
-                  aria-label="复制局域网地址"
+                  label="复制局域网地址"
+                  tooltip="复制地址"
                   title="复制地址"
+                  icon={<Copy className="h-3.5 w-3.5" strokeWidth={2} />}
+                  variant="secondary"
+                  size="sm"
                   disabled={status.url === null}
                   onClick={() => {
                     void copyUrl()
                   }}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/70 bg-white/70 text-ink-soft transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Copy className="h-3.5 w-3.5" strokeWidth={2} />
-                </button>
+                  className="shrink-0"
+                />
               </div>
             </div>
 

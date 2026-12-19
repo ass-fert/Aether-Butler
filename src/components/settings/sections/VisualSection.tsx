@@ -363,7 +363,6 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
               id="settings-camera-track"
               label="开启摄像头视线追踪"
               checked={cameraTrack}
-              accentColor={safeThemeColor}
               onChange={(next) => {
                 updateModel({ cameraTrack: next })
               }}
@@ -407,7 +406,6 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
               label="鼠标视线跟随"
               checked={mouseTrack}
               disabled={cameraTrack}
-              accentColor={safeThemeColor}
               onChange={(next) => {
                 updateModel({ mouseTrack: next })
               }}

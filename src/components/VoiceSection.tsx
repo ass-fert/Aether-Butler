@@ -326,7 +326,6 @@ export default function VoiceSection({ themeColor }: VoiceSectionProps): ReactEl
           updateVoiceModel({ silenceMs: next })
         }}
         formatValue={(next) => `${String(Math.round(next))} ms`}
-        inputClassName="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-halo-200 accent-halo-600"
       />
 
       <HighlightField fieldId="voice-barge-in">

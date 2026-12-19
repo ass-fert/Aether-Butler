@@ -1,8 +1,9 @@
-import { FileCode2, FolderOpen, Loader2, RefreshCw } from 'lucide-react'
+import { FileCode2, FolderOpen, RefreshCw } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import type { PluginInfo, PluginListResult } from '../../shared/ipc'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
+import { Button, Switch } from '@/components/ui'
 
 export interface PluginSectionProps {
   themeColor: string
@@ -15,7 +16,7 @@ const EMPTY_LIST: PluginListResult = { dir: '', plugins: [] }
  * 用户插件面板（Sprint 8.5）。
  * 插件本身在主进程 vm 沙箱内执行；这里只负责列目录、重载、打开文件夹。
  */
-export default function PluginSection({ themeColor, active }: PluginSectionProps): ReactElement {
+export default function PluginSection({ active }: PluginSectionProps): ReactElement {
   const [list, setList] = useState<PluginListResult>(EMPTY_LIST)
   const [loading, setLoading] = useState<boolean>(false)
   const [hint, setHint] = useState<string>('')
@@ -105,34 +106,34 @@ export default function PluginSection({ themeColor, active }: PluginSectionProps
         </p>
 
         <div className="flex gap-2">
-          <button
+          <Button
             type="button"
+            variant="primary"
+            size="sm"
+            loading={loading}
             disabled={loading || togglingFile !== null}
+            icon={<RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />}
             onClick={() => {
               void refresh(true)
             }}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white shadow-card transition-opacity disabled:opacity-60"
-            style={{ backgroundColor: themeColor }}
+            className="flex-1"
           >
-            {loading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />
-            )}
             重新加载
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
+            icon={<FolderOpen className="h-3.5 w-3.5" strokeWidth={2} />}
             onClick={() => {
               void window.electronAPI.openPluginDir().then((ok) => {
                 if (!ok) setHint('无法打开插件目录')
               })
             }}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/70 bg-white/70 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white/90"
+            className="flex-1"
           >
-            <FolderOpen className="h-3.5 w-3.5" strokeWidth={2} />
             打开目录
-          </button>
+          </Button>
         </div>
 
         {hint.length > 0 ? (
@@ -183,33 +184,14 @@ export default function PluginSection({ themeColor, active }: PluginSectionProps
                       >
                         {statusLabel}
                       </span>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={plugin.enabled}
-                        aria-label={`${plugin.enabled ? '禁用' : '启用'}插件 ${plugin.name}`}
+                      <Switch
+                        checked={plugin.enabled}
+                        label={`${plugin.enabled ? '禁用' : '启用'}插件 ${plugin.name}`}
                         disabled={loading || togglingFile !== null}
-                        onClick={() => {
+                        onChange={() => {
                           void togglePlugin(plugin)
                         }}
-                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors disabled:opacity-60 ${
-                          plugin.enabled
-                            ? 'border-transparent'
-                            : 'border-white/70 bg-ink/15'
-                        }`}
-                        style={
-                          plugin.enabled ? { backgroundColor: themeColor } : undefined
-                        }
-                      >
-                        <span
-                          className="absolute left-0.5 top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow transition-transform"
-                          style={{
-                            transform: plugin.enabled
-                              ? 'translateX(16px)'
-                              : 'translateX(0px)',
-                          }}
-                        />
-                      </button>
+                      />
                     </div>
                   </div>
                   <p className="mt-1 text-[10px] text-ink-soft">
@@ -239,13 +221,15 @@ export default function PluginSection({ themeColor, active }: PluginSectionProps
       </HighlightField>
 
       <section className="rounded-2xl border border-white/60 bg-white/40 p-3.5">
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="sm"
           onClick={() => setExpanded((previous) => !previous)}
           className="text-[11px] font-medium tracking-wider text-ink-soft"
         >
           {expanded ? '收起插件 API 示例' : '查看插件 API 示例'}
-        </button>
+        </Button>
         {expanded ? (
           <pre className="select-text mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-ink/90 px-3 py-2 font-mono text-[10px] leading-relaxed text-halo-100">
 {`module.exports = {

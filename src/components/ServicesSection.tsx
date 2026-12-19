@@ -1,8 +1,9 @@
-import { Link2, Loader2, Mail, Send } from 'lucide-react'
+import { Link2, Mail, Send } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ChangeEvent, ReactElement } from 'react'
+import type { ReactElement } from 'react'
 import type { MailResult, MqttStatus, SmtpConfig } from '../../shared/ipc'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
+import { Button, Input, Switch } from '@/components/ui'
 import { showToast as enqueueToast } from '@/core/toastQueue'
 
 export interface ServicesSectionProps {
@@ -15,9 +16,6 @@ export interface ServicesSectionProps {
 const PASSWORD_MASK = '***'
 
 const LABEL_CLASS = 'text-[11px] font-medium tracking-wider text-ink-soft'
-
-const INPUT_CLASS =
-  'w-full rounded-xl border border-white/70 bg-white/70 px-3 py-2.5 text-sm text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/80 disabled:cursor-not-allowed disabled:opacity-60'
 
 /** 状态灯：绿=已连、黄=过程中、红=失败、灰=未启用 */
 const STATUS_META: Record<MqttStatus, { label: string; dotClass: string; textClass: string }> = {
@@ -43,7 +41,7 @@ function toMessage(error: unknown): string {
  * - 读回时密码只有 '***'，用户能表达的只有「不修改」。
  * - 真正的明文只存在于主进程的加密配置文件里。
  */
-export default function ServicesSection({ themeColor, active }: ServicesSectionProps): ReactElement {
+export default function ServicesSection({ active }: ServicesSectionProps): ReactElement {
   // ---- MQTT ----
   const [brokerUrl, setBrokerUrl] = useState<string>('')
   const [mqttUsername, setMqttUsername] = useState<string>('')
@@ -232,16 +230,16 @@ export default function ServicesSection({ themeColor, active }: ServicesSectionP
           <label htmlFor="settings-broker-url" className={LABEL_CLASS}>
             Broker 地址
           </label>
-          <input
+          <Input
             id="settings-broker-url"
             type="text"
             value={brokerUrl}
-            onChange={(event: ChangeEvent<HTMLInputElement>) => {
+            onChange={(event) => {
               setBrokerUrl(event.target.value)
             }}
             placeholder="mqtt://192.168.1.10:1883"
             spellCheck={false}
-            className={`${INPUT_CLASS} font-mono text-xs`}
+            className="font-mono text-xs"
           />
           <p className="text-[10px] leading-relaxed text-ink-faint">
             支持 mqtt:// / mqtts:// / ws:// / wss://。留空即关闭 MQTT。
@@ -253,28 +251,27 @@ export default function ServicesSection({ themeColor, active }: ServicesSectionP
             <label htmlFor="settings-mqtt-username" className={LABEL_CLASS}>
               用户名
             </label>
-            <input
+            <Input
               id="settings-mqtt-username"
               type="text"
               value={mqttUsername}
-              onChange={(event: ChangeEvent<HTMLInputElement>) => {
+              onChange={(event) => {
                 setMqttUsername(event.target.value)
               }}
               placeholder="可选"
               spellCheck={false}
               autoComplete="off"
-              className={INPUT_CLASS}
             />
           </div>
           <div className="space-y-1.5">
             <label htmlFor="settings-mqtt-password" className={LABEL_CLASS}>
               密码
             </label>
-            <input
+            <Input
               id="settings-mqtt-password"
               type="password"
               value={mqttPassword}
-              onChange={(event: ChangeEvent<HTMLInputElement>) => {
+              onChange={(event) => {
                 setMqttPassword(event.target.value)
               }}
               onFocus={() => {
@@ -285,27 +282,25 @@ export default function ServicesSection({ themeColor, active }: ServicesSectionP
               placeholder="可选"
               spellCheck={false}
               autoComplete="off"
-              className={`${INPUT_CLASS} font-mono`}
+              className="font-mono"
             />
           </div>
         </div>
 
-        <button
+        <Button
           type="button"
+          variant="primary"
+          size="sm"
+          loading={mqttSaving}
           disabled={mqttSaving}
+          icon={<Link2 className="h-3.5 w-3.5" strokeWidth={2} />}
           onClick={() => {
             void handleSaveMqtt()
           }}
-          className="flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-card transition-opacity disabled:opacity-60"
-          style={{ backgroundColor: themeColor }}
+          className="w-full"
         >
-          {mqttSaving ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-          ) : (
-            <Link2 className="h-3.5 w-3.5" strokeWidth={2} />
-          )}
           保存并连接
-        </button>
+        </Button>
         </section>
       </HighlightField>
 
@@ -322,67 +317,64 @@ export default function ServicesSection({ themeColor, active }: ServicesSectionP
             <label htmlFor="settings-smtp-host" className={LABEL_CLASS}>
               Host
             </label>
-            <input
+            <Input
               id="settings-smtp-host"
               type="text"
               value={smtpHost}
-              onChange={(event: ChangeEvent<HTMLInputElement>) => {
+              onChange={(event) => {
                 setSmtpHost(event.target.value)
               }}
               placeholder="smtp.qq.com"
               spellCheck={false}
-              className={`${INPUT_CLASS} font-mono text-xs`}
+              className="font-mono text-xs"
             />
           </div>
           <div className="space-y-1.5">
             <label htmlFor="settings-smtp-port" className={LABEL_CLASS}>
               端口
             </label>
-            <input
+            <Input
               id="settings-smtp-port"
               type="number"
               min={1}
               max={65535}
               value={smtpPort}
-              onChange={(event: ChangeEvent<HTMLInputElement>) => {
+              onChange={(event) => {
                 setSmtpPort(event.target.value)
               }}
-              className={`${INPUT_CLASS} font-mono text-xs`}
+              className="font-mono text-xs"
             />
           </div>
         </div>
 
-        <label
-          htmlFor="settings-smtp-secure"
-          className="flex cursor-pointer items-center gap-2 text-[11px] text-ink-soft"
-        >
-          <input
+        <div className="flex items-center gap-2 text-[11px] text-ink-soft">
+          <Switch
             id="settings-smtp-secure"
-            type="checkbox"
             checked={smtpSecure}
-            onChange={(event: ChangeEvent<HTMLInputElement>) => {
-              setSmtpSecure(event.target.checked)
+            label="使用 SSL（465 端口勾选；587 用 STARTTLS 时取消）"
+            onChange={(next) => {
+              setSmtpSecure(next)
             }}
-            className="h-3.5 w-3.5 accent-halo-600"
           />
-          使用 SSL（465 端口勾选；587 用 STARTTLS 时取消）
-        </label>
+          <label htmlFor="settings-smtp-secure" className="cursor-pointer">
+            使用 SSL（465 端口勾选；587 用 STARTTLS 时取消）
+          </label>
+        </div>
 
         <div className="space-y-1.5">
           <label htmlFor="settings-smtp-user" className={LABEL_CLASS}>
             账号
           </label>
-          <input
+          <Input
             id="settings-smtp-user"
             type="text"
             value={smtpUser}
-            onChange={(event: ChangeEvent<HTMLInputElement>) => {
+            onChange={(event) => {
               setSmtpUser(event.target.value)
             }}
             placeholder="you@example.com"
             spellCheck={false}
             autoComplete="off"
-            className={INPUT_CLASS}
           />
         </div>
 
@@ -390,11 +382,11 @@ export default function ServicesSection({ themeColor, active }: ServicesSectionP
           <label htmlFor="settings-smtp-pass" className={LABEL_CLASS}>
             密码 / 授权码
           </label>
-          <input
+          <Input
             id="settings-smtp-pass"
             type="password"
             value={smtpPass}
-            onChange={(event: ChangeEvent<HTMLInputElement>) => {
+            onChange={(event) => {
               setSmtpPass(event.target.value)
             }}
             onFocus={() => {
@@ -405,7 +397,7 @@ export default function ServicesSection({ themeColor, active }: ServicesSectionP
             placeholder="SMTP 授权码（不是登录密码）"
             spellCheck={false}
             autoComplete="off"
-            className={`${INPUT_CLASS} font-mono`}
+            className="font-mono"
           />
           <p className="text-[10px] leading-relaxed text-ink-faint">
             密码经 safeStorage 加密后存在主进程，不进 localStorage；留空或保持 *** 表示不修改。
@@ -416,47 +408,46 @@ export default function ServicesSection({ themeColor, active }: ServicesSectionP
           <label htmlFor="settings-smtp-to" className={LABEL_CLASS}>
             默认收件人
           </label>
-          <input
+          <Input
             id="settings-smtp-to"
             type="text"
             value={smtpTo}
-            onChange={(event: ChangeEvent<HTMLInputElement>) => {
+            onChange={(event) => {
               setSmtpTo(event.target.value)
             }}
             placeholder="master@example.com"
             spellCheck={false}
-            className={INPUT_CLASS}
           />
         </div>
 
         <div className="flex gap-2">
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
+            loading={smtpSaving}
             disabled={smtpSaving}
             onClick={() => {
               void handleSaveSmtp()
             }}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/70 bg-white/70 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white/90 disabled:opacity-60"
+            className="flex-1"
           >
-            {smtpSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} /> : null}
             保存
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant="primary"
+            size="sm"
+            loading={smtpTesting}
             disabled={smtpTesting || smtpSaving}
+            icon={<Send className="h-3.5 w-3.5" strokeWidth={2} />}
             onClick={() => {
               void handleSendTestMail()
             }}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white shadow-card transition-opacity disabled:opacity-60"
-            style={{ backgroundColor: themeColor }}
+            className="flex-1"
           >
-            {smtpTesting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-            ) : (
-              <Send className="h-3.5 w-3.5" strokeWidth={2} />
-            )}
             发送测试邮件
-          </button>
+          </Button>
         </div>
         </section>
       </HighlightField>

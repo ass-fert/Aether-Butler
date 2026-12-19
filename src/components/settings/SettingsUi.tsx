@@ -1,5 +1,6 @@
 import { AlertTriangle, Loader2 } from 'lucide-react'
 import type { ReactElement, ReactNode } from 'react'
+import { Skeleton, Slider, Switch } from '@/components/ui'
 import { useDebouncedField } from '@/hooks/useDebouncedValue'
 import { useSettingsSearch } from './SettingsSearchContext'
 
@@ -10,10 +11,7 @@ import { useSettingsSearch } from './SettingsSearchContext'
  * 避免每个组件各写一套 padding / 边框 / 焦点环导致观感漂移。
  */
 
-export const LABEL_CLASS = 'text-[11px] font-medium tracking-wider text-ink-soft'
-
-export const INPUT_CLASS =
-  'w-full rounded-xl border border-white/70 bg-white/70 px-3 py-2.5 text-sm text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/80 disabled:cursor-not-allowed disabled:opacity-60'
+export const LABEL_CLASS = 'text-caption font-medium tracking-wider text-muted'
 
 /** 右侧内容区唯一的主卡片：毛玻璃 + 大留白，保证透明背景下文字清晰 */
 export interface SettingsCardProps {
@@ -24,7 +22,7 @@ export interface SettingsCardProps {
 export function SettingsCard({ children, className = '' }: SettingsCardProps): ReactElement {
   return (
     <section
-      className={`rounded-3xl border border-white/75 bg-white/80 p-5 shadow-glass backdrop-blur-xl sm:p-6 ${className}`.trim()}
+      className={`rounded-ui-xl border border-border bg-surface p-5 shadow-float backdrop-blur-strong sm:p-6 ${className}`.trim()}
     >
       {children}
     </section>
@@ -47,15 +45,15 @@ export function SettingsSubCard({
 }: SettingsSubCardProps): ReactElement {
   return (
     <section
-      className={`space-y-3 rounded-2xl border border-white/60 bg-white/45 p-4 ${className}`.trim()}
+      className={`space-y-3 rounded-ui-lg border border-border bg-surface-muted p-4 ${className}`.trim()}
     >
       {title !== undefined || description !== undefined ? (
         <div className="min-w-0">
           {title !== undefined ? (
-            <p className="text-sm font-semibold tracking-wide text-ink">{title}</p>
+            <p className="text-title font-semibold tracking-wide text-main">{title}</p>
           ) : null}
           {description !== undefined ? (
-            <p className="mt-0.5 text-[10px] leading-relaxed text-ink-faint">{description}</p>
+            <p className="mt-0.5 text-caption leading-relaxed text-muted">{description}</p>
           ) : null}
         </div>
       ) : null}
@@ -93,10 +91,10 @@ export function SettingField({
   const matched = fieldId !== undefined && hasQuery && isMatched(fieldId)
 
   return (
-    <div
-      data-settings-field={fieldId}
-      data-settings-match={matched ? 'true' : 'false'}
-      className={`space-y-1.5 rounded-xl transition-colors ${
+      <div
+        data-settings-field={fieldId}
+        data-settings-match={matched ? 'true' : 'false'}
+        className={`space-y-1.5 rounded-ui-md transition-colors ${
         matched ? 'settings-search-hit' : ''
       }`}
     >
@@ -112,7 +110,7 @@ export function SettingField({
       </div>
       {children}
       {hint !== undefined ? (
-        <p className="text-[10px] leading-relaxed text-ink-faint">{hint}</p>
+        <p className="text-caption leading-relaxed text-muted">{hint}</p>
       ) : null}
     </div>
   )
@@ -123,7 +121,6 @@ export interface SettingsToggleProps {
   label: string
   checked: boolean
   disabled?: boolean
-  accentColor: string
   onChange: (next: boolean) => void
 }
 
@@ -140,7 +137,6 @@ export interface DebouncedRangeFieldProps {
   onCommit: (next: number) => void
   /** 数值展示；默认取整 */
   formatValue?: (value: number) => string
-  inputClassName?: string
 }
 
 /**
@@ -161,7 +157,6 @@ export function DebouncedRangeField({
   disabled = false,
   onCommit,
   formatValue,
-  inputClassName = 'h-1.5 w-full cursor-pointer appearance-none rounded-full bg-halo-200 accent-halo-600',
 }: DebouncedRangeFieldProps): ReactElement {
   const field = useDebouncedField<number>(value, onCommit)
 
@@ -171,28 +166,23 @@ export function DebouncedRangeField({
       label={label}
       htmlFor={htmlFor}
       hint={hint}
-      aside={
-        <span className="font-mono text-[11px] text-ink-soft">
-          {formatValue === undefined ? String(Math.round(field.value)) : formatValue(field.value)}
-        </span>
-      }
     >
-      <input
+      <Slider
         id={htmlFor}
-        type="range"
+        value={field.value}
         min={min}
         max={max}
         step={step}
-        value={field.value}
+        label={label}
+        formatValue={
+          formatValue ??
+          ((value) => String(Math.round(value)))
+        }
         disabled={disabled}
-        onChange={(event) => {
-          const next = Number(event.target.value)
-          if (Number.isFinite(next)) {
-            field.setValue(next)
-          }
+        onChange={(next) => {
+          field.setValue(next)
         }}
         onBlur={field.flush}
-        className={inputClassName}
       />
     </SettingField>
   )
@@ -204,41 +194,23 @@ export function SettingsToggle({
   label,
   checked,
   disabled = false,
-  accentColor,
   onChange,
 }: SettingsToggleProps): ReactElement {
   return (
-    <button
+    <Switch
       id={id}
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
+      checked={checked}
+      label={label}
       disabled={disabled}
-      onClick={() => {
-        onChange(!checked)
-      }}
-      className={`relative h-6 w-11 shrink-0 rounded-full border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white/90 ${
-        checked
-          ? 'border-transparent shadow-card'
-          : 'border-white/80 bg-ink-faint/30 hover:bg-ink-faint/40'
-      } ${disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'}`}
-      style={checked ? { backgroundColor: accentColor } : undefined}
-    >
-      <span
-        aria-hidden
-        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform duration-200 ${
-          checked ? 'translate-x-[22px]' : 'translate-x-0.5'
-        }`}
-      />
-    </button>
+      onChange={onChange}
+    />
   )
 }
 
 /** 搜索命中但字段被折叠 / 内容为空时的轻量提示 */
 export function SettingsInlineWarning({ children }: { children: ReactNode }): ReactElement {
   return (
-    <p className="flex items-start gap-1.5 rounded-lg bg-amber-50/90 px-3 py-2 text-[10px] leading-relaxed text-amber-700">
+    <p className="flex items-start gap-1.5 rounded-ui-sm bg-amber-50/90 px-3 py-2 text-caption leading-relaxed text-warning">
       <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" strokeWidth={2} />
       <span>{children}</span>
     </p>
@@ -253,15 +225,15 @@ export interface SectionSkeletonProps {
 export function SectionSkeleton({ label }: SectionSkeletonProps): ReactElement {
   return (
     <div className="space-y-5" role="status" aria-live="polite" aria-busy="true">
-      <div className="flex items-center gap-2 text-[11px] tracking-wider text-ink-faint">
-        <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+      <div className="flex items-center gap-2 text-caption tracking-wider text-muted">
+        <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" strokeWidth={2} />
         {label}
       </div>
       {[0, 1, 2].map((index) => (
-        <div key={index} className="space-y-2 rounded-2xl border border-white/50 bg-white/30 p-4">
-          <div className="h-3 w-24 animate-pulse rounded-full bg-white/70" />
-          <div className="h-9 w-full animate-pulse rounded-xl bg-white/60" />
-          <div className="h-2.5 w-2/3 animate-pulse rounded-full bg-white/50" />
+        <div key={index} className="space-y-2 rounded-ui-lg border border-border bg-surface-muted p-4">
+          <Skeleton className="h-3 w-24" />
+          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-2.5 w-2/3" />
         </div>
       ))}
     </div>
