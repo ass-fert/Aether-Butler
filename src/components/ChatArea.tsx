@@ -952,6 +952,7 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
           role="log"
           aria-live="polite"
           aria-label="对话消息"
+          tabIndex={0}
           className="h-full overflow-y-auto px-6 py-5"
         >
           <div ref={listContentRef} className="flex min-h-full flex-col space-y-4">
