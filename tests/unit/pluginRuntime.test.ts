@@ -161,6 +161,7 @@ describe('插件运行时启停与清理', () => {
         '  onUserInput: async (data, api) => {',
         '    data.started()',
         '    await data.gate',
+        "    console.log('late-console-should-not-appear')",
         "    api.log('late-log-should-not-appear')",
         "    api.emit('late-event', {})",
         '    data.late()',
@@ -190,6 +191,11 @@ describe('插件运行时启停与清理', () => {
     expect(
       hoisted.logMessages.some((message) =>
         message.includes('late-log-should-not-appear'),
+      ),
+    ).toBe(false)
+    expect(
+      hoisted.logMessages.some((message) =>
+        message.includes('late-console-should-not-appear'),
       ),
     ).toBe(false)
     expect(hoisted.browserWindowCalls).toBe(0)

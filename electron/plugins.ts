@@ -323,16 +323,31 @@ function evaluatePlugin(
   code: string,
   filePath: string,
   timers: PluginTimerRegistry,
+  lifecycle: PluginLifecycle,
 ): { exported: Record<string, unknown> } | { error: string } {
+  const pluginLog = (level: 'info' | 'warn' | 'error', ...args: unknown[]): void => {
+    if (!lifecycle.isActive()) {
+      return
+    }
+    if (level === 'warn') {
+      log.warn(`[plugin:${path.basename(filePath)}]`, ...args)
+      return
+    }
+    if (level === 'error') {
+      log.error(`[plugin:${path.basename(filePath)}]`, ...args)
+      return
+    }
+    log.info(`[plugin:${path.basename(filePath)}]`, ...args)
+  }
   const pluginModule: { exports: Record<string, unknown> } = { exports: {} }
   const sandbox: Record<string, unknown> = {
     module: pluginModule,
     exports: pluginModule.exports,
     console: {
-      log: (...args: unknown[]) => log.info(`[plugin:${path.basename(filePath)}]`, ...args),
-      info: (...args: unknown[]) => log.info(`[plugin:${path.basename(filePath)}]`, ...args),
-      warn: (...args: unknown[]) => log.warn(`[plugin:${path.basename(filePath)}]`, ...args),
-      error: (...args: unknown[]) => log.error(`[plugin:${path.basename(filePath)}]`, ...args),
+      log: (...args: unknown[]) => pluginLog('info', ...args),
+      info: (...args: unknown[]) => pluginLog('info', ...args),
+      warn: (...args: unknown[]) => pluginLog('warn', ...args),
+      error: (...args: unknown[]) => pluginLog('error', ...args),
     },
     fetch: (...args: Parameters<typeof fetch>): ReturnType<typeof fetch> => fetch(...args),
     URL,
@@ -478,7 +493,7 @@ async function loadPluginFile(filePath: string): Promise<LoadedPlugin> {
       return failure('插件文件超过 512KB 上限')
     }
     const code = await readFile(filePath, 'utf8')
-    const evaluated = evaluatePlugin(code, filePath, timers)
+    const evaluated = evaluatePlugin(code, filePath, timers, lifecycle)
     if ('error' in evaluated) {
       return failure(evaluated.error)
     }

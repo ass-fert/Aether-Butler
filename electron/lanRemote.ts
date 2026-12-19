@@ -457,6 +457,7 @@ async function closeServer(server: HttpServer): Promise<void> {
       }
       resolve()
     }
+    // 兜底：极老的 Node 或 keep-alive 连接可能让 close 迟迟不回调
     timer = setTimeout(done, 1_500)
     try {
       server.close(() => {
@@ -465,7 +466,6 @@ async function closeServer(server: HttpServer): Promise<void> {
     } catch {
       done()
     }
-    // 兜底：极老的 Node 或 keep-alive 连接可能让 close 迟迟不回调
   })
 }
 
