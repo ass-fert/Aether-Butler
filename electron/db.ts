@@ -737,7 +737,7 @@ export function markReminderNotifiedRecord(input: unknown): { changed: boolean }
       'UPDATE reminders SET notified_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND notified_at IS NULL',
     )
     .run(notifiedAt, notifiedAt, id)
-  return { changed: result.changes > 0 }
+  return { changed: result.changes === 1 }
 }
 
 /** 推迟提醒：设置 snoozed_until 并清空 notified_at，使调度器重新参与选择 */
