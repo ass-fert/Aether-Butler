@@ -377,10 +377,23 @@ class TtsService {
   private generation = 0
   private onDrained: (() => void) | null = null
   private mouth = new TtsMouthDriver()
+  /** 静默模式闸门（Batch B）：进入时停止当前播报并拒绝后续 speak，直到解除 */
+  private muted = false
 
   /** 是否有声音正在播 / 队列里还有句子 */
   get isSpeaking(): boolean {
     return this.speaking || this.queue.length > 0
+  }
+
+  /** 静默/恢复；进入静默会立即 stop()，后续 speak 直接忽略（onEnd 仍异步回调避免调用方卡住） */
+  setMuted(muted: boolean): void {
+    if (this.muted === muted) {
+      return
+    }
+    this.muted = muted
+    if (muted) {
+      this.stop()
+    }
   }
 
   /**
@@ -390,6 +403,13 @@ class TtsService {
    * @param onEnd 整个队列播完后的回调（后一次调用会覆盖前一次）
    */
   speak(text: string, onEnd?: () => void): void {
+    if (this.muted) {
+      if (onEnd !== undefined) {
+        queueMicrotask(onEnd)
+      }
+      return
+    }
+
     ensureVoicesListener()
     const synthesis = getSynthesis()
 

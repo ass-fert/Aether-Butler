@@ -85,6 +85,10 @@ export function useSystemIntegration(
 
   const handleProactiveMessage = useCallback(
     (text: string, trigger: HeartbeatTrigger): void => {
+      if (useAppStore.getState().silentMode) {
+        console.info('[heartbeat] 静默模式，丢弃迟到的主动问候:', trigger.type)
+        return
+      }
       appendAssistantMessage(text, 'always')
       console.info('[heartbeat] 主动问候已加入聊天:', trigger.type)
       void window.electronAPI.broadcastLan({
@@ -155,6 +159,30 @@ export function useSystemIntegration(
       }
     })()
   }, [addSystemMessage])
+
+  // 静默模式（Batch B）：同步 TTS 闸门；进入静默立即停播并释放 speaking/thinking 状态
+  useEffect(() => {
+    const apply = (): void => {
+      const state = useAppStore.getState()
+      ttsService.setMuted(state.silentMode)
+      if (!state.silentMode) {
+        return
+      }
+      const voice = state.voice
+      if (voice.state === 'speaking' || voice.state === 'thinking') {
+        state.updateVoice({
+          state: voice.enabled ? 'listening' : 'idle',
+          interim: '',
+        })
+      }
+    }
+    apply()
+    return useAppStore.subscribe((state, previous) => {
+      if (state.silentMode !== previous.silentMode) {
+        apply()
+      }
+    })
+  }, [])
 
   // 休眠/唤醒：先停音频，再改状态；休眠时释放麦克风
   useEffect(() => {

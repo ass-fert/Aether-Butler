@@ -78,6 +78,10 @@ export function useProactiveHeartbeat(options: ProactiveHeartbeatOptions): void 
       if (!state.proactive.enabled) {
         return
       }
+      if (state.silentMode) {
+        console.info('[heartbeat] 静默模式，跳过主动问候')
+        return
+      }
       if (runningRef.current || optionsRef.current.isBusy()) {
         console.info('[heartbeat] 正在生成/播报中，忽略本次主动问候')
         return

@@ -1,10 +1,22 @@
-import { AlertTriangle, AudioLines, Loader2, Mic, MicOff, Send, Square } from 'lucide-react'
+import {
+  AlertTriangle,
+  AudioLines,
+  CheckCircle2,
+  Info,
+  Loader2,
+  Mic,
+  MicOff,
+  Send,
+  Square,
+  XCircle,
+} from 'lucide-react'
 import { motion } from 'framer-motion'
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useAppStore } from '@/store/useAppStore'
 import type { VoiceState } from '@/store/useAppStore'
 import type { UntrustedSource } from '@/core/untrustedData'
+import type { LocalCommandReceipt } from '@/core/localCommandExecutor'
 import type { AiErrorCode } from '../../shared/ipc'
 
 /**
@@ -30,6 +42,8 @@ export interface Message {
   stopped?: boolean
   /** 该条用户消息的来源；仅内存元数据，不持久化、不展示，进入 Prompt 时会被包裹 */
   untrustedSource?: UntrustedSource
+  /** 本地命令回执卡片（Batch B）；仅内存快照，不持久化 */
+  receipt?: LocalCommandReceipt
 }
 
 export interface ChatAreaProps {
@@ -56,6 +70,8 @@ export interface ChatAreaProps {
   onStopGeneration: () => void
   /** 打开设置（错误卡片“打开设置”） */
   onOpenSettings: () => void
+  /** 本地命令回执卡片的“撤销”按钮 */
+  onUndoReceipt: (receiptId: string) => void
 }
 
 const DISABLED_BUTTON_COLOR = 'rgba(126, 144, 166, 0.45)'
@@ -109,6 +125,61 @@ function findPreviousUserMessage(
   return null
 }
 
+function ReceiptCard({
+  receipt,
+  onUndo,
+}: {
+  receipt: LocalCommandReceipt
+  onUndo: (receiptId: string) => void
+}): ReactElement {
+  const Icon = receipt.tone === 'success' ? CheckCircle2 : receipt.tone === 'error' ? XCircle : Info
+  const toneClass =
+    receipt.tone === 'success'
+      ? 'border-emerald-200/80 bg-emerald-50/90 text-emerald-800'
+      : receipt.tone === 'error'
+        ? 'border-rose-200/80 bg-rose-50/90 text-rose-700'
+        : 'border-white/70 bg-white/80 text-ink'
+
+  return (
+    <div className={`w-full rounded-2xl border px-3.5 py-2.5 text-xs shadow-card ${toneClass}`}>
+      <div className="flex items-start gap-2">
+        <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="break-words font-medium leading-snug">{receipt.summary}</p>
+          {receipt.detailLines !== undefined && receipt.detailLines.length > 0 ? (
+            <div className="space-y-0.5 text-[11px] leading-relaxed text-ink-soft">
+              {receipt.detailLines.map((line, lineIndex) => (
+                <p key={`${receipt.id}-detail-${String(lineIndex)}`} className="break-words">
+                  {line}
+                </p>
+              ))}
+            </div>
+          ) : null}
+          {receipt.undoable ? (
+            <div className="pt-0.5">
+              {receipt.undone ? (
+                <span className="inline-flex items-center rounded-md border border-white/70 bg-white/70 px-2 py-1 text-[10px] text-ink-faint">
+                  已撤销
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUndo(receipt.id)
+                  }}
+                  className="rounded-md border border-white/70 bg-white/85 px-2 py-1 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white"
+                >
+                  撤销
+                </button>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /**
  * 对话区（Sprint 2.3 骨架 / 4.4 流式状态 / 5.1 系统消息 / Batch A 错误卡片）。
  *
@@ -129,6 +200,7 @@ export default function ChatArea({
   onBargeIn,
   onStopGeneration,
   onOpenSettings,
+  onUndoReceipt,
 }: ChatAreaProps): ReactElement {
   // 主题色只订阅 layout 分块，避免 ai / model 变化导致对话区重渲染
   const themeColor = useAppStore((state) => state.layout.themeColor)
@@ -231,6 +303,21 @@ export default function ChatArea({
         {messages.map((message, index) => {
           // 系统提示：居中小胶囊，不是对话气泡
           if (message.role === 'system') {
+            if (message.receipt !== undefined) {
+              return (
+                <motion.div
+                  key={message.id}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.2, ease: 'easeOut' }}
+                  className="flex justify-start"
+                >
+                  <div className="max-w-[86%]">
+                    <ReceiptCard receipt={message.receipt} onUndo={onUndoReceipt} />
+                  </div>
+                </motion.div>
+              )
+            }
             return (
               <motion.div
                 key={message.id}

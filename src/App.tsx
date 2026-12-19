@@ -19,6 +19,7 @@ import {
 } from 'react'
 import ChatArea from '@/components/ChatArea'
 import CharacterSwitcher from '@/components/CharacterSwitcher'
+import CommandToast from '@/components/CommandToast'
 import ConfettiOverlay from '@/components/ConfettiOverlay'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import Live2DCanvas from '@/components/Live2DCanvas'
@@ -119,6 +120,9 @@ export default function App(): ReactElement {
     handleOpenVoiceModelDir,
     handleBargeIn,
     stopGeneration,
+    undoReceipt,
+    commandToast,
+    dismissCommandToast,
     handleLive2DInteraction,
   } = useChatPipeline()
 
@@ -407,6 +411,9 @@ export default function App(): ReactElement {
           onOpenSettings={() => {
             handleOpenSettings('ai')
           }}
+          onUndoReceipt={(receiptId) => {
+            void undoReceipt(receiptId)
+          }}
         />
       </section>
 
@@ -442,6 +449,8 @@ export default function App(): ReactElement {
         onAccept={handleAcceptWeatherSuggestion}
         onDismiss={handleDismissWeatherSuggestion}
       />
+
+      <CommandToast toast={commandToast} onDismiss={dismissCommandToast} />
 
       {/* 摄像头异常 Toast：开关已经自动回滚，这里只解释「为什么关了」 */}
       {cameraNotice !== null ? (

@@ -145,6 +145,23 @@ async function applyMotion(motion: string | undefined): Promise<void> {
   }
 }
 
+/**
+ * 本地命令的轻量视觉反馈（Batch B）。
+ * 成功时走现有 Happy 动作/表情；Live2D/3D 缺失或映射缺失时由 applyMotion 内部回退 Idle，
+ * 不触发 LLM、插件事件或动作白名单分发。
+ */
+export async function applyLocalCommandReaction(ok: boolean): Promise<void> {
+  if (!ok) {
+    return
+  }
+  try {
+    await applyMotion('Happy')
+    await applyExpression('happy')
+  } catch (error: unknown) {
+    console.warn('[actionRouter] 本地命令反馈动作失败:', toMessage(error))
+  }
+}
+
 /** 播放表情；映射不到就安静跳过（随机换表情比不换更像 bug） */
 async function applyExpression(expression: string | undefined): Promise<void> {
   if (!isNonEmptyString(expression)) {
@@ -303,23 +320,48 @@ async function handleExpense(
     const descText = typeof savedDesc === 'string' && savedDesc.trim().length > 0 ? savedDesc : '一笔支出'
     addMessage(`📝 已记账：${descText} ${amountText}元`)
 
-    // 记账也写入长期记忆（Sprint 8.3）：以后用户问「我最近买了什么」时可以检索到。
-    // 动态 import 保证 memoryService 不进 actionRouter 所在的同步 chunk。
-    void import('@/core/memoryService')
-      .then(({ rememberText }) => {
-        rememberText(
-          `记账：${descText} ${String(amountText)} 元（${categoryText}）`,
-          'expense',
-        )
-      })
-      .catch((error: unknown) => {
-        console.warn('[actionRouter] 写入记账记忆失败:', toMessage(error))
-      })
-
-    await warnIfBudgetExceeded(categoryText, addMessage)
+    // 记账写入成功后的共用副作用：记忆 + 超支提示（本地命令路径复用同一函数）
+    await applyExpenseSideEffects(
+      { amount: amountText, desc: descText, category: categoryText },
+      addMessage,
+    )
   } catch (error: unknown) {
     addMessage(`⚠️ 记账失败：${toMessage(error)}`)
   }
+}
+
+export interface ExpenseSideEffectRecord {
+  amount: number
+  desc: string
+  category: string
+}
+
+/**
+ * 记账写入成功后的共用副作用：长期记忆 + 超支提示。
+ * AI 动作路由与本地命令回执路径共用；不调用 LLM，也不触发插件动作事件。
+ */
+export async function applyExpenseSideEffects(
+  record: ExpenseSideEffectRecord,
+  addMessage: (message: string) => void,
+): Promise<void> {
+  const amountText = Number.isFinite(record.amount) ? record.amount : 0
+  const descText = record.desc.trim().length > 0 ? record.desc.trim() : '一笔支出'
+  const categoryText = record.category.trim().length > 0 ? record.category.trim() : '其他'
+
+  // 记账也写入长期记忆（Sprint 8.3）：以后用户问「我最近买了什么」时可以检索到。
+  // 动态 import 保证 memoryService 不进 actionRouter 所在的同步 chunk。
+  void import('@/core/memoryService')
+    .then(({ rememberText }) => {
+      rememberText(
+        `记账：${descText} ${String(amountText)} 元（${categoryText}）`,
+        'expense',
+      )
+    })
+    .catch((error: unknown) => {
+      console.warn('[actionRouter] 写入记账记忆失败:', toMessage(error))
+    })
+
+  await warnIfBudgetExceeded(categoryText, addMessage)
 }
 
 /**

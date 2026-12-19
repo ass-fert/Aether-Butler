@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Message, MessageError } from '@/components/ChatArea'
-import { dispatchAction } from '@/core/actionRouter'
+import type { CommandToastState } from '@/components/CommandToast'
+import {
+  applyExpenseSideEffects as applySharedExpenseSideEffects,
+  applyLocalCommandReaction,
+  dispatchAction,
+} from '@/core/actionRouter'
 import { resolveEmptyReplyFallback } from '@/core/characterFallback'
 import {
   isAbortError,
@@ -16,10 +21,25 @@ import {
   dispatchPluginEvent,
 } from '@/core/eventBus'
 import { buildFinancePromptLine } from '@/core/financeService'
+import {
+  executeLocalCommand,
+  type CommandUndoResult,
+  type LocalCommandEnvironment,
+} from '@/core/localCommandExecutor'
+import {
+  parseLocalCommand,
+  type LocalCommand,
+  type LocalCommandSource,
+} from '@/core/localCommandRouter'
 import { isTtsSupported, ttsService } from '@/core/ttsService'
 import { wrapUntrustedData, type UntrustedSource } from '@/core/untrustedData'
 import { useVoiceEngine } from '@/core/useVoiceEngine'
 import { useAppStore } from '@/store/useAppStore'
+import type {
+  FocusCancelResult,
+  FocusStartResult,
+  IpcResult,
+} from '../../shared/ipc'
 
 /**
  * 对话流水线（Sprint 1.0 重构）。
@@ -128,8 +148,19 @@ function normalizeForEcho(value: string): string {
   return value.replace(/[\s，。！？!?；;、,.]/g, '')
 }
 
-/** 主动问候需要无条件出声；Live2D 互动只在语音模式开启时出声 */
-export type AssistantSpeakMode = 'always' | 'voice-enabled'
+/** 本地命令来源：插件改写优先标 plugin；否则透传 lan/clipboard，普通输入用 text/voice */
+function toLocalCommandSource(
+  provenance: UntrustedSource | undefined,
+  transportSource: 'text' | 'voice',
+): LocalCommandSource {
+  if (provenance === 'plugin' || provenance === 'lan' || provenance === 'clipboard') {
+    return provenance
+  }
+  return transportSource
+}
+
+/** 主动问候需要无条件出声；Live2D 互动只在语音模式开启时出声；never 仅展示不播报 */
+export type AssistantSpeakMode = 'always' | 'voice-enabled' | 'never'
 
 export interface ChatPipelineOptions {
   /** 可选：覆盖首屏消息，默认使用内置问候（测试 / 嵌入场景） */
@@ -154,6 +185,11 @@ export interface ChatPipeline {
   handleBargeIn: () => void
   /** 停止当前生成（保留半截文本并标记“已停止”，不产生错误卡片） */
   stopGeneration: () => void
+  /** 撤销一条本地命令回执；幂等，成功后把回执标记为已撤销并弹出 Toast */
+  undoReceipt: (receiptId: string) => Promise<void>
+  /** 本地命令回执的轻量 Toast（撤销确认/失败） */
+  commandToast: CommandToastState | null
+  dismissCommandToast: () => void
 }
 
 export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline {
@@ -175,6 +211,10 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
   const lastFinalRef = useRef<{ text: string; at: number } | null>(null)
   const latestPartialRef = useRef('')
   const ttsTextRef = useRef('')
+  const undoRegistryRef = useRef(new Map<string, () => Promise<CommandUndoResult>>())
+  const [commandToast, setCommandToast] = useState<CommandToastState | null>(null)
+  const commandToastTimerRef = useRef<number | null>(null)
+  const commandToastSeqRef = useRef(0)
 
   const isTtsEcho = (text: string): boolean => {
     const candidate = normalizeForEcho(text)
@@ -188,6 +228,56 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     setMessages((prev) => [...prev, { id: createMessageId('system'), role: 'system', content }])
   }, [])
 
+  const showCommandToast = useCallback((text: string, tone: 'success' | 'error'): void => {
+    commandToastSeqRef.current += 1
+    setCommandToast({ id: commandToastSeqRef.current, text, tone })
+    if (commandToastTimerRef.current !== null) {
+      window.clearTimeout(commandToastTimerRef.current)
+    }
+    commandToastTimerRef.current = window.setTimeout(() => {
+      commandToastTimerRef.current = null
+      setCommandToast(null)
+    }, 3000)
+  }, [])
+
+  const dismissCommandToast = useCallback((): void => {
+    if (commandToastTimerRef.current !== null) {
+      window.clearTimeout(commandToastTimerRef.current)
+      commandToastTimerRef.current = null
+    }
+    setCommandToast(null)
+  }, [])
+
+  const undoReceipt = useCallback(
+    async (receiptId: string): Promise<void> => {
+      const undo = undoRegistryRef.current.get(receiptId)
+      if (undo === undefined) {
+        return
+      }
+      let result: CommandUndoResult
+      try {
+        result = await undo()
+      } catch {
+        result = { ok: false, message: '撤销失败，请稍后重试。' }
+      }
+      if (!result.ok) {
+        showCommandToast(result.message ?? '撤销失败，请稍后重试。', 'error')
+        return
+      }
+      undoRegistryRef.current.delete(receiptId)
+      setMessages((prev) =>
+        prev.map((message) => {
+          if (message.receipt === undefined || message.receipt.id !== receiptId) {
+            return message
+          }
+          return { ...message, receipt: { ...message.receipt, undone: true } }
+        }),
+      )
+      showCommandToast(result.message ?? '已撤销', 'success')
+    },
+    [showCommandToast],
+  )
+
   const appendAssistantMessage = useCallback(
     (text: string, speakMode: AssistantSpeakMode = 'voice-enabled'): void => {
       const line = text.trim()
@@ -198,9 +288,12 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         ...prev,
         { id: createMessageId('assistant'), role: 'assistant', content: line },
       ])
-      const current = useAppStore.getState().voice
+      const state = useAppStore.getState()
+      const current = state.voice
       if (
         isTtsSupported() &&
+        !state.silentMode &&
+        speakMode !== 'never' &&
         (speakMode === 'always' || current.enabled)
       ) {
         ttsService.speak(line)
@@ -263,8 +356,9 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
   }
 
   const feedTts = (partial: string): void => {
-    const current = useAppStore.getState().voice
-    if (!current.enabled) {
+    const state = useAppStore.getState()
+    const current = state.voice
+    if (!current.enabled || state.silentMode) {
       return
     }
 
@@ -299,8 +393,15 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
   }
 
   const finalizeTts = (finalText: string): void => {
-    const current = useAppStore.getState().voice
+    const state = useAppStore.getState()
+    const current = state.voice
     if (!current.enabled) {
+      return
+    }
+    if (state.silentMode) {
+      if (current.state !== 'listening') {
+        updateVoice({ state: 'listening', interim: '' })
+      }
       return
     }
 
@@ -478,6 +579,104 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     })()
   }
 
+  /** 语音命中的本地命令回执摘要播报：写入回声基准，避免 STT 把播报当成新输入 */
+  const speakLocalSummary = (text: string): void => {
+    const state = useAppStore.getState()
+    if (!state.voice.enabled || state.silentMode) {
+      return
+    }
+    ttsTextRef.current = `${ttsTextRef.current}${text}`.slice(-1200)
+    if (state.voice.state !== 'speaking') {
+      ttsStartedAtRef.current = Date.now()
+      updateVoice({ state: 'speaking', interim: '' })
+    }
+    ttsService.speak(text, handleTtsDrained)
+  }
+
+  const buildLocalCommandEnvironment = (): LocalCommandEnvironment => {
+    const bridge = typeof window === 'undefined' ? undefined : window.electronAPI
+    return {
+      dbOperation: async (action, payload): Promise<IpcResult> => {
+        if (bridge === undefined) {
+          return { ok: false, error: '无法与主进程通信，请重试。' }
+        }
+        return bridge.dbOperation(action, payload)
+      },
+      focusStart: async (minutes): Promise<FocusStartResult> => {
+        if (bridge === undefined) {
+          return { ok: false, message: '无法与主进程通信，请重试。' }
+        }
+        return bridge.focus.start(minutes)
+      },
+      focusCancel: async (): Promise<FocusCancelResult> => {
+        if (bridge === undefined) {
+          return { ok: false, cancelled: false }
+        }
+        return bridge.focus.cancel()
+      },
+      addLocalReminder: (input) => useAppStore.getState().addLocalReminder(input),
+      removeLocalReminder: (id) => useAppStore.getState().removeLocalReminder(id),
+      setSilentMode: (silent) => {
+        useAppStore.getState().setSilentMode(silent)
+      },
+      isSilentMode: () => useAppStore.getState().silentMode,
+      speak: (text) => {
+        speakLocalSummary(text)
+      },
+      react: (_kind, ok) => {
+        void applyLocalCommandReaction(ok)
+      },
+      applyExpenseSideEffects: async (record) => {
+        await applySharedExpenseSideEffects(record, addSystemMessage)
+      },
+    }
+  }
+
+  const handleLocalCommand = async (
+    command: LocalCommand,
+    rawText: string,
+    provenance: UntrustedSource | undefined,
+    transportSource: 'text' | 'voice',
+  ): Promise<void> => {
+    const untrustedSource: UntrustedSource | undefined =
+      provenance === 'plugin' || provenance === 'lan' || provenance === 'clipboard'
+        ? provenance
+        : undefined
+    const userMessage: Message = {
+      id: createMessageId('user'),
+      role: 'user',
+      content: rawText,
+      ...(untrustedSource === undefined ? {} : { untrustedSource }),
+    }
+    setMessages((prev) => [...prev, userMessage])
+
+    const result = await executeLocalCommand(command, buildLocalCommandEnvironment(), {
+      voiceInput: transportSource === 'voice',
+    })
+    // 手机文本命中本地命令时，把回执摘要回传给手机端（复用现有 LAN ai_reply 通道）
+    if (provenance === 'lan') {
+      const bridge = window.electronAPI
+      if (bridge !== undefined) {
+        void bridge
+          .broadcastLan({ type: 'ai_reply', text: result.receipt.summary, at: Date.now() })
+          .catch(() => false)
+      }
+    }
+    const receiptMessage: Message = {
+      id: createMessageId('receipt'),
+      role: 'system',
+      content: result.receipt.summary,
+      receipt: result.receipt,
+    }
+    setMessages((prev) => [...prev, receiptMessage])
+    if (result.undo !== undefined) {
+      undoRegistryRef.current.set(result.receipt.id, result.undo)
+    }
+    if (result.confirmation !== undefined) {
+      appendAssistantMessage(result.confirmation, 'never')
+    }
+  }
+
   const submitUserInput = async (
     rawText: string,
     source: 'text' | 'voice',
@@ -506,10 +705,26 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       // 插件改写了用户输入时，来源优先标记为 plugin；否则保留调用方传入的来源
       const effectiveProvenance: UntrustedSource | undefined =
         pluginText !== null && pluginText.trim() !== trimmed ? 'plugin' : provenance
-      runConversation(effectiveText, effectiveProvenance)
       if (result.errors.length > 0) {
         console.warn('[plugin] onUserInput 错误:', result.errors)
       }
+      const state = useAppStore.getState()
+      const activeCharacter = state.characters[state.currentCharacterId]
+      const localCommand = parseLocalCommand(effectiveText, {
+        now: new Date(),
+        characterName: activeCharacter?.name,
+        source: toLocalCommandSource(effectiveProvenance, source),
+      })
+      if (localCommand !== null) {
+        await handleLocalCommand(
+          localCommand,
+          localCommand.rawText,
+          effectiveProvenance,
+          source,
+        )
+        return
+      }
+      runConversation(effectiveText, effectiveProvenance)
     } finally {
       dispatchInputGuardRef.current = false
     }
@@ -713,6 +928,11 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       abortRef.current?.abort()
       abortRef.current = null
       activeAssistantRef.current = null
+      undoRegistryRef.current.clear()
+      if (commandToastTimerRef.current !== null) {
+        window.clearTimeout(commandToastTimerRef.current)
+        commandToastTimerRef.current = null
+      }
     }
   }, [])
 
@@ -746,5 +966,8 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     handleOpenVoiceModelDir,
     handleBargeIn,
     stopGeneration,
+    undoReceipt,
+    commandToast,
+    dismissCommandToast,
   }
 }
