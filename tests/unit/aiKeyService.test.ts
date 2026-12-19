@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   clearAiApiKey,
   importLegacyAiKeyIfAny,
@@ -12,6 +12,26 @@ import type {
   AiKeyOperationResult,
   AiKeyStatusResult,
 } from '../../shared/ipc'
+
+// Zustand 的 createJSONStorage 在模块求值时就会捕获 window.localStorage。
+// 因此必须在 store 模块被 import 之前放好 stub，否则之后每个状态更新都会提示
+// "storage unavailable"。vi.hoisted 保证这段代码先于所有静态 import 执行。
+vi.hoisted(() => {
+  const data = new Map<string, string>()
+  const storage = {
+    getItem: (key: string): string | null => data.get(key) ?? null,
+    setItem: (key: string, value: string): void => {
+      data.set(key, value)
+    },
+    removeItem: (key: string): void => {
+      data.delete(key)
+    },
+  }
+  vi.stubGlobal('localStorage', storage)
+  vi.stubGlobal('window', { localStorage: storage })
+})
+
+let baseStorage: ReturnType<typeof createStorage> | null = null
 
 function createStorage(): {
   getItem: (key: string) => string | null
@@ -44,13 +64,24 @@ function createAiApi(overrides: Partial<AiApi> = {}): AiApi {
 }
 
 function stubBridge(ai: AiApi): void {
-  vi.stubGlobal('window', { electronAPI: { ai } })
+  const storage = baseStorage ?? createStorage()
+  vi.stubGlobal('window', { localStorage: storage, electronAPI: { ai } })
 }
+
+beforeEach(() => {
+  // Node 环境没有 localStorage；先放一个可用 stub，避免测试内 store 状态更新触发
+  // zustand persist 的 "storage unavailable" 警告。各用例可继续覆盖自己的 storage。
+  const storage = createStorage()
+  baseStorage = storage
+  vi.stubGlobal('localStorage', storage)
+  vi.stubGlobal('window', { localStorage: storage })
+})
 
 afterEach(() => {
   clearLegacyAiKey()
-  vi.unstubAllGlobals()
   useAppStore.getState().setAiKeyStatus('missing')
+  vi.unstubAllGlobals()
+  baseStorage = null
 })
 
 describe('API Key 服务编排', () => {
