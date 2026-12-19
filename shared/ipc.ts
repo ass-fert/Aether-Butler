@@ -298,7 +298,15 @@ export interface WeatherResult {
  * 记账 / 日程相关的数据库动作（Sprint 6.3）。
  * 名字必须与主进程 db.ts 的 runDbOperation 分支一一对应。
  */
-export type DbAction = 'add_expense' | 'get_today_expenses' | 'add_task' | 'get_today_tasks'
+export type DbAction =
+  | 'add_expense'
+  | 'get_today_expenses'
+  | 'add_task'
+  | 'get_today_tasks'
+  | 'delete_expense'
+  | 'delete_task'
+  | 'complete_task'
+  | 'reopen_task'
 
 /** 数据库负载：形状由 action 决定，桥接层只做透传，不做业务解析 */
 export type DbPayload = unknown

@@ -415,6 +415,10 @@ const DB_ACTIONS: readonly DbAction[] = [
   'get_today_expenses',
   'add_task',
   'get_today_tasks',
+  'delete_expense',
+  'delete_task',
+  'complete_task',
+  'reopen_task',
 ]
 
 function isDbAction(value: unknown): value is DbAction {

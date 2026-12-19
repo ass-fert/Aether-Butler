@@ -372,6 +372,46 @@ export function getTodayTasks(): TaskRecord[] {
   return filtered.map(mapTask)
 }
 
+/** 校验撤销/状态变更类操作的 id 参数（正整数） */
+function parseRecordId(input: unknown): number {
+  if (!isRecord(input)) {
+    throw new Error('参数必须是对象')
+  }
+  const rawId = input['id']
+  if (typeof rawId !== 'number' || !Number.isInteger(rawId) || rawId <= 0) {
+    throw new Error('id 必须是正整数')
+  }
+  return rawId
+}
+
+/** 删除支出记录（Batch B 撤销本地记账）；id 不存在视为幂等成功 */
+export function deleteExpenseRecord(input: unknown): { changed: boolean } {
+  const result = requireDb().prepare('DELETE FROM expenses WHERE id = ?').run(parseRecordId(input))
+  return { changed: result.changes > 0 }
+}
+
+/** 删除待办/日程；id 不存在视为幂等成功 */
+export function deleteTaskRecord(input: unknown): { changed: boolean } {
+  const result = requireDb().prepare('DELETE FROM tasks WHERE id = ?').run(parseRecordId(input))
+  return { changed: result.changes > 0 }
+}
+
+/** 完成任务（status → completed）；已完成的重复调用幂等 */
+export function completeTaskRecord(input: unknown): { changed: boolean } {
+  const result = requireDb()
+    .prepare("UPDATE tasks SET status = 'completed' WHERE id = ? AND status <> 'completed'")
+    .run(parseRecordId(input))
+  return { changed: result.changes > 0 }
+}
+
+/** 撤销“完成任务”（status → pending）；已 pending 的重复调用幂等 */
+export function reopenTaskRecord(input: unknown): { changed: boolean } {
+  const result = requireDb()
+    .prepare("UPDATE tasks SET status = 'pending' WHERE id = ? AND status <> 'pending'")
+    .run(parseRecordId(input))
+  return { changed: result.changes > 0 }
+}
+
 /**
  * 数据库操作的统一入口（白名单）。
  *
@@ -394,6 +434,18 @@ export function runDbOperation(action: DbAction, payload: unknown): IpcResult {
       }
       case 'get_today_tasks': {
         return { ok: true, data: getTodayTasks() }
+      }
+      case 'delete_expense': {
+        return { ok: true, data: deleteExpenseRecord(payload) }
+      }
+      case 'delete_task': {
+        return { ok: true, data: deleteTaskRecord(payload) }
+      }
+      case 'complete_task': {
+        return { ok: true, data: completeTaskRecord(payload) }
+      }
+      case 'reopen_task': {
+        return { ok: true, data: reopenTaskRecord(payload) }
       }
       default: {
         const exhaustive: never = action

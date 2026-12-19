@@ -125,6 +125,10 @@ const DB_ACTIONS: readonly DbAction[] = [
   'get_today_expenses',
   'add_task',
   'get_today_tasks',
+  'delete_expense',
+  'delete_task',
+  'complete_task',
+  'reopen_task',
 ]
 
 /** 数据库动作白名单：类型层面已限制，运行时再挡一次（防止渲染进程传任意字符串） */
