@@ -492,7 +492,7 @@ async function handleQueryTodayExpense(
     kind: 'query_today_expense',
     summary: `今天支出合计 ${formatMoney(total)}，共 ${String(expenses.length)} 笔`,
     detailLines: expenses
-      .slice(-10)
+      .slice(-5)
       .reverse()
       .map(
         (expense) =>
@@ -529,9 +529,9 @@ async function handleQueryTodayTodo(
       undoable: false,
     }
   }
-  const detailLines = pending.slice(0, 20).map((task) => task.title)
-  if (pending.length > 20) {
-    detailLines.push(`……还有 ${String(pending.length - 20)} 条待办`)
+  const detailLines = pending.slice(0, 5).map((task) => task.title)
+  if (pending.length > 5) {
+    detailLines.push(`……还有 ${String(pending.length - 5)} 条待办`)
   }
   return {
     ok: true,
