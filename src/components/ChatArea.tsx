@@ -1,4 +1,5 @@
 import {
+  ArrowDown,
   AlertTriangle,
   AudioLines,
   CheckCircle2,
@@ -13,9 +14,11 @@ import {
 import { motion } from 'framer-motion'
 import {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
@@ -24,6 +27,23 @@ import { useAppStore } from '@/store/useAppStore'
 import type { VoiceState } from '@/store/useAppStore'
 import type { UntrustedSource } from '@/core/untrustedData'
 import type { LocalCommandReceipt } from '@/core/localCommandExecutor'
+import {
+  chooseChatAutoScrollBehavior,
+  isNearChatBottom,
+  shouldAutoFollowChat,
+  shouldShowNewContentButton,
+  type ChatScrollBehavior,
+} from '@/core/chatScroll'
+import {
+  computeComposerHeight,
+  shouldSubmitComposerOnEnter,
+} from '@/core/composerInput'
+import {
+  computeMessageFoldMaxHeight,
+  isMessageFoldOverflowing,
+  resolveMessageFoldControl,
+  shouldMeasureMessageFold,
+} from '@/core/messageFold'
 import type { AiErrorCode } from '../../shared/ipc'
 
 /**
@@ -68,6 +88,10 @@ export interface ChatAreaProps {
   voiceError: string | null
   /** 当前识别引擎的短标签（离线 / 在线），用于状态条 */
   voiceEngineLabel?: string
+  /** 当前正在流式更新的 assistant message id；只读、仅渲染用 */
+  streamingMessageId?: string | null
+  /** 输入区 footer 实际高度，供全局 Toast 锚定在输入区上方 */
+  onComposerFooterHeightChange?: (height: number) => void
   onToggleVoice: () => void
   /** 打开离线语音模型目录（缺模型时给用户的出路） */
   onOpenModelDir?: () => void
@@ -215,6 +239,259 @@ function ReceiptCard({
   )
 }
 
+function AssistantBubble({
+  content,
+  streaming,
+  viewportHeight,
+}: {
+  content: string
+  streaming: boolean
+  viewportHeight: number
+}): ReactElement {
+  const [expanded, setExpanded] = useState<boolean>(false)
+  const [overflowing, setOverflowing] = useState<boolean>(false)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const measuredRef = useRef<{ text: string; viewportHeight: number } | null>(null)
+  const cap = computeMessageFoldMaxHeight(viewportHeight)
+
+  useEffect(() => {
+    if (
+      !shouldMeasureMessageFold({
+        text: content,
+        viewportHeight,
+        measuredText: measuredRef.current?.text ?? null,
+        measuredViewportHeight: measuredRef.current?.viewportHeight ?? null,
+        streaming,
+        expanded,
+      })
+    ) {
+      return
+    }
+
+    const frame = window.requestAnimationFrame(() => {
+      const element = contentRef.current
+      if (element === null) {
+        return
+      }
+      setOverflowing(
+        isMessageFoldOverflowing(element.scrollHeight, element.clientHeight),
+      )
+      measuredRef.current = { text: content, viewportHeight }
+    })
+    return () => {
+      window.cancelAnimationFrame(frame)
+    }
+  }, [content, expanded, streaming, viewportHeight])
+
+  const control = resolveMessageFoldControl(overflowing, expanded)
+
+  return (
+    <div className="rounded-2xl rounded-tl-md border border-white/60 bg-white/85 px-4 py-2.5 text-sm leading-relaxed text-ink shadow-card">
+      <div className="relative">
+        <div
+          ref={contentRef}
+          className="whitespace-pre-wrap break-words"
+          style={
+            expanded
+              ? undefined
+              : { maxHeight: cap, overflow: 'hidden' }
+          }
+        >
+          {content}
+        </div>
+        {overflowing && !expanded ? (
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-white via-white/70 to-transparent"
+          />
+        ) : null}
+      </div>
+      {control !== 'none' ? (
+        <div className="relative z-10 mt-2 flex justify-end">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => {
+              setExpanded((value) => !value)
+            }}
+            className="rounded-md border border-white/70 bg-white/85 px-2 py-0.5 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white"
+          >
+            {control === 'expand' ? '展开全文' : '收起'}
+          </button>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+interface MessageRowProps {
+  message: Message
+  themeColor: string
+  streaming: boolean
+  viewportHeight: number
+  isGenerating: boolean
+  copied: boolean
+  retryText?: string
+  retryProvenance?: UntrustedSource
+  onSendMessage: (text: string, provenance?: UntrustedSource) => void
+  onOpenSettings: () => void
+  onUndoReceipt: (receiptId: string) => void
+  onReceiptAction: (receiptId: string, actionId: string) => void
+  onCopyError: (message: Message) => void
+}
+
+const MessageRow = memo(function MessageRow({
+  message,
+  themeColor,
+  streaming,
+  viewportHeight,
+  isGenerating,
+  copied,
+  retryText,
+  retryProvenance,
+  onSendMessage,
+  onOpenSettings,
+  onUndoReceipt,
+  onReceiptAction,
+  onCopyError,
+}: MessageRowProps): ReactElement | null {
+  if (message.role === 'system') {
+    if (message.receipt !== undefined) {
+      return (
+        <motion.div
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.2, ease: 'easeOut' }}
+          className="flex justify-start"
+        >
+          <div className="max-w-[86%]">
+            <ReceiptCard
+              receipt={message.receipt}
+              onUndo={onUndoReceipt}
+              onAction={onReceiptAction}
+            />
+          </div>
+        </motion.div>
+      )
+    }
+    return (
+      <motion.div
+        initial={{ opacity: 0, y: 6 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2, ease: 'easeOut' }}
+        className="flex justify-center"
+      >
+        <span className="max-w-[86%] rounded-full border border-white/60 bg-white/70 px-3 py-1 text-center text-[11px] leading-relaxed text-ink-soft shadow-card">
+          {message.content}
+        </span>
+      </motion.div>
+    )
+  }
+
+  const isUser = message.role === 'user'
+  // 空的 assistant 气泡不渲染；但带错误卡片的空消息必须渲染
+  if (!isUser && message.content.length === 0 && message.error === undefined) {
+    return null
+  }
+
+  const showBubble = isUser || message.content.length > 0
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.2, ease: 'easeOut' }}
+      className={`flex items-start gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}
+    >
+      {isUser ? null : (
+        <div
+          className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+          style={{ backgroundColor: `${themeColor}26` }}
+        >
+          <span className="text-[11px] font-semibold" style={{ color: themeColor }}>
+            AI
+          </span>
+        </div>
+      )}
+
+      <div
+        className={`flex min-w-0 max-w-[78%] flex-col gap-1 ${
+          isUser ? 'items-end' : 'items-start'
+        }`}
+      >
+        {showBubble ? (
+          isUser ? (
+            <div
+              className="whitespace-pre-wrap break-words rounded-2xl rounded-tr-md px-4 py-2.5 text-sm leading-relaxed text-white shadow-card"
+              style={{ backgroundColor: themeColor }}
+            >
+              {message.content}
+            </div>
+          ) : (
+            <AssistantBubble
+              content={message.content}
+              streaming={streaming}
+              viewportHeight={viewportHeight}
+            />
+          )
+        ) : null}
+
+        {message.stopped === true ? (
+          <span className="rounded-full border border-white/60 bg-white/70 px-2 py-0.5 text-[10px] text-ink-faint">
+            已停止
+          </span>
+        ) : null}
+
+        {message.error !== undefined ? (
+          <div
+            role="alert"
+            className="w-full rounded-2xl border border-rose-200/80 bg-rose-50/90 px-3.5 py-2.5 text-xs text-rose-700 shadow-card"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="break-words font-medium leading-snug">
+                  {message.error.message}
+                </p>
+                <p className="text-[10px] leading-snug text-rose-500">
+                  {message.error.status !== undefined ? `HTTP ${message.error.status} · ` : ''}
+                  {ERROR_CODE_LABELS[message.error.code]}
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  {retryText !== undefined ? (
+                    <button
+                      type="button"
+                      disabled={isGenerating}
+                      onClick={() => {
+                        onSendMessage(retryText, retryProvenance)
+                      }}
+                      className={ERROR_BUTTON_CLASS}
+                    >
+                      重试
+                    </button>
+                  ) : null}
+                  <button type="button" onClick={onOpenSettings} className={ERROR_BUTTON_CLASS}>
+                    打开设置
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCopyError(message)
+                    }}
+                    className={ERROR_BUTTON_CLASS}
+                  >
+                    {copied ? '已复制' : '复制详情'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </motion.div>
+  )
+})
+
 /**
  * 对话区（Sprint 2.3 骨架 / 4.4 流式状态 / 5.1 系统消息 / Batch A 错误卡片）。
  *
@@ -230,6 +507,8 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
   voiceInterim,
   voiceError,
   voiceEngineLabel,
+  streamingMessageId = null,
+  onComposerFooterHeightChange,
   onToggleVoice,
   onOpenModelDir,
   onBargeIn,
@@ -243,24 +522,36 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
 
   const [text, setText] = useState<string>('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
-  const bottomRef = useRef<HTMLDivElement | null>(null)
+  const [viewportHeight, setViewportHeight] = useState<number>(() => window.innerHeight)
+  const [atBottom, setAtBottom] = useState<boolean>(true)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const footerRef = useRef<HTMLElement | null>(null)
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const listContentRef = useRef<HTMLDivElement | null>(null)
   const pendingFocusRef = useRef<boolean>(false)
   const copyTimerRef = useRef<number | null>(null)
   /** 本轮输入是否发生过粘贴：用于给剪贴板内容加不可信来源标记 */
   const clipboardPasteRef = useRef<boolean>(false)
 
-  /**
-   * 消息变化后滚到底部。
-   * 流式输出时 messages 每帧都在变，如果每帧都 smooth 滚动，
-   * 浏览器的平滑动画会被不断打断、反而看起来一顿一顿的，所以生成期间用 'auto'。
-   */
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
+  const atBottomRef = useRef<boolean>(true)
+  const seenMessagesRef = useRef(messages)
+  const isGeneratingRef = useRef(isGenerating)
+  isGeneratingRef.current = isGenerating
+  const programmaticScrollRef = useRef<boolean>(false)
+  const scrollEndTimerRef = useRef<number | null>(null)
+  const didInitialScrollRef = useRef<boolean>(false)
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({
-      behavior: isGenerating ? 'auto' : 'smooth',
-      block: 'end',
-    })
-  }, [messages, isGenerating])
+    const handleResize = (): void => {
+      setViewportHeight(window.innerHeight)
+    }
+    window.addEventListener('resize', handleResize)
+    return () => {
+      window.removeEventListener('resize', handleResize)
+    }
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -269,6 +560,207 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
       }
     }
   }, [])
+
+  const propCallbacksRef = useRef({
+    onSendMessage,
+    onOpenSettings,
+    onUndoReceipt,
+    onReceiptAction,
+  })
+  propCallbacksRef.current = {
+    onSendMessage,
+    onOpenSettings,
+    onUndoReceipt,
+    onReceiptAction,
+  }
+
+  // 这些回调传给 memoized 的 MessageRow；用 ref 固定引用，避免父组件重渲染时
+  // 把所有消息行一起重渲染。
+  const stableSendMessage = useCallback(
+    (value: string, provenance?: UntrustedSource): void => {
+      propCallbacksRef.current.onSendMessage(value, provenance)
+    },
+    [],
+  )
+  const stableOpenSettings = useCallback((): void => {
+    propCallbacksRef.current.onOpenSettings()
+  }, [])
+  const stableUndoReceipt = useCallback((receiptId: string): void => {
+    propCallbacksRef.current.onUndoReceipt(receiptId)
+  }, [])
+  const stableReceiptAction = useCallback(
+    (receiptId: string, actionId: string): void => {
+      propCallbacksRef.current.onReceiptAction(receiptId, actionId)
+    },
+    [],
+  )
+
+  const commitAtBottom = useCallback((next: boolean): void => {
+    atBottomRef.current = next
+    setAtBottom((previous) => (previous === next ? previous : next))
+  }, [])
+
+  const clearScrollEndTimer = useCallback((): void => {
+    if (scrollEndTimerRef.current !== null) {
+      window.clearTimeout(scrollEndTimerRef.current)
+      scrollEndTimerRef.current = null
+    }
+  }, [])
+
+  const finishProgrammaticScroll = useCallback((): void => {
+    if (!programmaticScrollRef.current) {
+      return
+    }
+    programmaticScrollRef.current = false
+    clearScrollEndTimer()
+    const el = scrollRef.current
+    if (el === null) {
+      return
+    }
+    const near = isNearChatBottom(el.scrollHeight, el.scrollTop, el.clientHeight)
+    commitAtBottom(near)
+    if (near) {
+      seenMessagesRef.current = messagesRef.current
+    }
+  }, [clearScrollEndTimer, commitAtBottom])
+
+  const interruptProgrammaticScroll = useCallback((): void => {
+    if (!programmaticScrollRef.current) {
+      return
+    }
+    programmaticScrollRef.current = false
+    clearScrollEndTimer()
+  }, [clearScrollEndTimer])
+
+  const scrollToBottom = useCallback(
+    (behavior: ChatScrollBehavior): void => {
+      const el = scrollRef.current
+      if (el === null) {
+        return
+      }
+      if (behavior === 'smooth') {
+        programmaticScrollRef.current = true
+        clearScrollEndTimer()
+        el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+        // Chromium 支持 scrollend；超时兜底只用于少数未触发 scrollend 的平滑滚动。
+        scrollEndTimerRef.current = window.setTimeout(() => {
+          scrollEndTimerRef.current = null
+          finishProgrammaticScroll()
+        }, 700)
+        return
+      }
+      programmaticScrollRef.current = false
+      clearScrollEndTimer()
+      el.scrollTo({ top: el.scrollHeight, behavior: 'auto' })
+      commitAtBottom(true)
+      seenMessagesRef.current = messagesRef.current
+    },
+    [clearScrollEndTimer, commitAtBottom, finishProgrammaticScroll],
+  )
+
+  useEffect(() => {
+    const el = scrollRef.current
+    if (el === null) {
+      return
+    }
+    const handleScroll = (): void => {
+      if (programmaticScrollRef.current) {
+        return
+      }
+      const near = isNearChatBottom(el.scrollHeight, el.scrollTop, el.clientHeight)
+      if (near || atBottomRef.current) {
+        seenMessagesRef.current = messagesRef.current
+      }
+      commitAtBottom(near)
+    }
+    const handleScrollEnd = (): void => {
+      if (programmaticScrollRef.current) {
+        finishProgrammaticScroll()
+      }
+    }
+    const handleWheel = (): void => {
+      interruptProgrammaticScroll()
+    }
+    const handleKeyDown = (): void => {
+      interruptProgrammaticScroll()
+    }
+    const handlePointerDown = (event: PointerEvent): void => {
+      if (event.target === el) {
+        interruptProgrammaticScroll()
+      }
+    }
+
+    el.addEventListener('scroll', handleScroll, { passive: true })
+    el.addEventListener('scrollend', handleScrollEnd)
+    el.addEventListener('wheel', handleWheel, { passive: true })
+    el.addEventListener('keydown', handleKeyDown)
+    el.addEventListener('pointerdown', handlePointerDown)
+    return () => {
+      el.removeEventListener('scroll', handleScroll)
+      el.removeEventListener('scrollend', handleScrollEnd)
+      el.removeEventListener('wheel', handleWheel)
+      el.removeEventListener('keydown', handleKeyDown)
+      el.removeEventListener('pointerdown', handlePointerDown)
+      clearScrollEndTimer()
+    }
+  }, [
+    clearScrollEndTimer,
+    commitAtBottom,
+    finishProgrammaticScroll,
+    interruptProgrammaticScroll,
+  ])
+
+  useLayoutEffect(() => {
+    if (messages.length === 0) {
+      seenMessagesRef.current = messages
+      commitAtBottom(true)
+      scrollToBottom('auto')
+      return
+    }
+    if (!shouldAutoFollowChat(atBottomRef.current)) {
+      return
+    }
+    const behavior: ChatScrollBehavior = didInitialScrollRef.current
+      ? chooseChatAutoScrollBehavior(isGenerating)
+      : 'auto'
+    scrollToBottom(behavior)
+    didInitialScrollRef.current = true
+  }, [messages, isGenerating, commitAtBottom, scrollToBottom])
+
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') {
+      return
+    }
+    const content = listContentRef.current
+    if (content === null) {
+      return
+    }
+    const observer = new ResizeObserver(() => {
+      if (programmaticScrollRef.current || isGeneratingRef.current) {
+        return
+      }
+      const el = scrollRef.current
+      if (el === null) {
+        return
+      }
+      const near = isNearChatBottom(el.scrollHeight, el.scrollTop, el.clientHeight)
+      if (near) {
+        commitAtBottom(true)
+      } else if (atBottomRef.current) {
+        commitAtBottom(false)
+      }
+    })
+    observer.observe(content)
+    return () => {
+      observer.disconnect()
+    }
+  }, [commitAtBottom])
+
+  const jumpToLatest = useCallback((): void => {
+    seenMessagesRef.current = messagesRef.current
+    commitAtBottom(true)
+    scrollToBottom(chooseChatAutoScrollBehavior(isGeneratingRef.current))
+  }, [commitAtBottom, scrollToBottom])
 
   const replaceDraftAndFocus = useCallback(
     (next: string): void => {
@@ -315,6 +807,85 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
     }
   }, [isGenerating])
 
+  const resizeComposer = useCallback((): void => {
+    const input = textareaRef.current
+    if (input === null) {
+      return
+    }
+    input.style.height = 'auto'
+    input.style.maxHeight = 'none'
+    const computed = window.getComputedStyle(input)
+    const fontSize = Number.parseFloat(computed.fontSize)
+    const computedLineHeight = Number.parseFloat(computed.lineHeight)
+    const lineHeight = Number.isFinite(computedLineHeight)
+      ? computedLineHeight
+      : Number.isFinite(fontSize)
+        ? fontSize * 1.5
+        : 20
+    const result = computeComposerHeight(
+      {
+        lineHeight,
+        paddingTop: Number.parseFloat(computed.paddingTop) || 0,
+        paddingBottom: Number.parseFloat(computed.paddingBottom) || 0,
+        borderTop: Number.parseFloat(computed.borderTopWidth) || 0,
+        borderBottom: Number.parseFloat(computed.borderBottomWidth) || 0,
+      },
+      input.scrollHeight,
+    )
+    input.style.height = `${String(result.height)}px`
+    input.style.maxHeight = `${String(result.maxHeight)}px`
+    input.style.overflowY = result.shouldScroll ? 'auto' : 'hidden'
+  }, [])
+
+  useLayoutEffect(() => {
+    resizeComposer()
+  }, [text, resizeComposer])
+
+  useEffect(() => {
+    if (typeof ResizeObserver === 'undefined') {
+      return
+    }
+    const input = textareaRef.current
+    if (input === null) {
+      return
+    }
+    let lastWidth = input.getBoundingClientRect().width
+    const observer = new ResizeObserver(() => {
+      const width = input.getBoundingClientRect().width
+      if (Math.abs(width - lastWidth) < 0.5) {
+        return
+      }
+      lastWidth = width
+      resizeComposer()
+    })
+    observer.observe(input)
+    return () => {
+      observer.disconnect()
+    }
+  }, [resizeComposer])
+
+  useEffect(() => {
+    if (onComposerFooterHeightChange === undefined) {
+      return
+    }
+    const footer = footerRef.current
+    if (footer === null) {
+      return
+    }
+    const report = (): void => {
+      onComposerFooterHeightChange(footer.offsetHeight)
+    }
+    report()
+    if (typeof ResizeObserver === 'undefined') {
+      return
+    }
+    const observer = new ResizeObserver(report)
+    observer.observe(footer)
+    return () => {
+      observer.disconnect()
+    }
+  }, [onComposerFooterHeightChange])
+
   const trimmedText = text.trim()
   const canSend = !isGenerating && trimmedText.length > 0
 
@@ -331,18 +902,20 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (event.key !== 'Enter' || event.shiftKey) {
-      return
-    }
-    // 中文输入法组合状态下按 Enter 是在「选词」，绝不能当作发送
-    if (event.nativeEvent.isComposing) {
+    if (
+      !shouldSubmitComposerOnEnter({
+        key: event.key,
+        shiftKey: event.shiftKey,
+        isComposing: event.nativeEvent.isComposing,
+      })
+    ) {
       return
     }
     event.preventDefault()
     submit()
   }
 
-  const handleCopyError = (message: Message): void => {
+  const handleCopyError = useCallback((message: Message): void => {
     if (message.error === undefined) {
       return
     }
@@ -365,195 +938,108 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
       .catch(() => {
         // 剪贴板不可用时静默忽略，不打断对话
       })
-  }
+  }, [])
+
+  const hasUnseenMessages = messages !== seenMessagesRef.current
+  const showNewContent = shouldShowNewContentButton(atBottom, hasUnseenMessages)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* 消息列表 */}
-      <div
-        role="log"
-        aria-live="polite"
-        aria-label="对话消息"
-        className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-5"
-      >
-        {messages.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-            <p className="text-sm text-ink-soft">还没有对话</p>
-            <p className="text-xs text-ink-faint">在下方输入内容开始第一句吧</p>
-          </div>
-        ) : null}
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollRef}
+          role="log"
+          aria-live="polite"
+          aria-label="对话消息"
+          className="h-full overflow-y-auto px-6 py-5"
+        >
+          <div ref={listContentRef} className="flex min-h-full flex-col space-y-4">
+            {messages.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center">
+                <p className="text-sm text-ink-soft">还没有对话</p>
+                <p className="text-xs text-ink-faint">在下方输入内容开始第一句吧</p>
+              </div>
+            ) : (
+              <>
 
-        {messages.map((message, index) => {
-          // 系统提示：居中小胶囊，不是对话气泡
-          if (message.role === 'system') {
-            if (message.receipt !== undefined) {
-              return (
-                <motion.div
-                  key={message.id}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.2, ease: 'easeOut' }}
-                  className="flex justify-start"
-                >
-                  <div className="max-w-[86%]">
-                    <ReceiptCard
-                      receipt={message.receipt}
-                      onUndo={onUndoReceipt}
-                      onAction={onReceiptAction}
-                    />
-                  </div>
-                </motion.div>
-              )
-            }
-            return (
-              <motion.div
-                key={message.id}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.2, ease: 'easeOut' }}
-                className="flex justify-center"
-              >
-                <span className="max-w-[86%] rounded-full border border-white/60 bg-white/70 px-3 py-1 text-center text-[11px] leading-relaxed text-ink-soft shadow-card">
-                  {message.content}
-                </span>
-              </motion.div>
-            )
-          }
+                  {messages.map((message, index) => {
+                    const retryTarget =
+                      message.error === undefined
+                        ? null
+                        : findPreviousUserMessage(messages, index)
+                    const streaming =
+                      message.role === 'assistant' &&
+                      message.id === streamingMessageId
+                    return (
+                      <MessageRow
+                        key={message.id}
+                        message={message}
+                        themeColor={themeColor}
+                        streaming={streaming}
+                        viewportHeight={viewportHeight}
+                        isGenerating={isGenerating}
+                        copied={copiedId === message.id}
+                        retryText={retryTarget?.text}
+                        retryProvenance={retryTarget?.provenance}
+                        onSendMessage={stableSendMessage}
+                        onOpenSettings={stableOpenSettings}
+                        onUndoReceipt={stableUndoReceipt}
+                        onReceiptAction={stableReceiptAction}
+                        onCopyError={handleCopyError}
+                      />
+                    )
+                  })}
 
-          const isUser = message.role === 'user'
-          // 空的 assistant 气泡不渲染；但带错误卡片的空消息必须渲染
-          if (!isUser && message.content.length === 0 && message.error === undefined) {
-            return null
-          }
-
-          const retryTarget =
-            message.error === undefined ? null : findPreviousUserMessage(messages, index)
-          const showBubble = isUser || message.content.length > 0
-
-          return (
-            <motion.div
-              key={message.id}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.2, ease: 'easeOut' }}
-              className={`flex items-start gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}
-            >
-              {isUser ? null : (
-                <div
-                  className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-                  style={{ backgroundColor: `${themeColor}26` }}
-                >
-                  <span className="text-[11px] font-semibold" style={{ color: themeColor }}>
-                    AI
-                  </span>
-                </div>
-              )}
-
-              <div
-                className={`flex min-w-0 max-w-[78%] flex-col gap-1 ${
-                  isUser ? 'items-end' : 'items-start'
-                }`}
-              >
-                {showBubble ? (
-                  <div
-                    className={`whitespace-pre-wrap break-words rounded-2xl px-4 py-2.5 text-sm leading-relaxed shadow-card ${
-                      isUser
-                        ? 'rounded-tr-md text-white'
-                        : 'rounded-tl-md border border-white/60 bg-white/85 text-ink'
-                    }`}
-                    style={isUser ? { backgroundColor: themeColor } : undefined}
-                  >
-                    {message.content}
-                  </div>
-                ) : null}
-
-                {message.stopped === true ? (
-                  <span className="rounded-full border border-white/60 bg-white/70 px-2 py-0.5 text-[10px] text-ink-faint">
-                    已停止
-                  </span>
-                ) : null}
-
-                {message.error !== undefined ? (
-                  <div
-                    role="alert"
-                    className="w-full rounded-2xl border border-rose-200/80 bg-rose-50/90 px-3.5 py-2.5 text-xs text-rose-700 shadow-card"
-                  >
-                    <div className="flex items-start gap-2">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={2} />
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <p className="break-words font-medium leading-snug">
-                          {message.error.message}
-                        </p>
-                        <p className="text-[10px] leading-snug text-rose-500">
-                          {message.error.status !== undefined
-                            ? `HTTP ${message.error.status} · `
-                            : ''}
-                          {ERROR_CODE_LABELS[message.error.code]}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          {retryTarget !== null ? (
-                            <button
-                              type="button"
-                              disabled={isGenerating}
-                              onClick={() => {
-                                onSendMessage(retryTarget.text, retryTarget.provenance)
-                              }}
-                              className={ERROR_BUTTON_CLASS}
-                            >
-                              重试
-                            </button>
-                          ) : null}
-                          <button type="button" onClick={onOpenSettings} className={ERROR_BUTTON_CLASS}>
-                            打开设置
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              handleCopyError(message)
-                            }}
-                            className={ERROR_BUTTON_CLASS}
-                          >
-                            {copiedId === message.id ? '已复制' : '复制详情'}
-                          </button>
-                        </div>
+                  {/* 打字指示器：只在生成中显示，和上面的空气泡互斥 */}
+                  {isGenerating ? (
+                    <div className="flex items-start gap-2.5">
+                      <div
+                        className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                        style={{ backgroundColor: `${themeColor}26` }}
+                      >
+                        <span
+                          className="text-[11px] font-semibold"
+                          style={{ color: themeColor }}
+                        >
+                          AI
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 rounded-2xl rounded-tl-md border border-white/60 bg-white/85 px-4 py-3 shadow-card">
+                        {[0, 1, 2].map((index) => (
+                          <span
+                            key={index}
+                            className="h-1.5 w-1.5 animate-bounce rounded-full bg-ink-faint"
+                            style={{ animationDelay: `${index * 120}ms` }}
+                          />
+                        ))}
                       </div>
                     </div>
-                  </div>
-                ) : null}
-              </div>
-            </motion.div>
-          )
-        })}
-
-        {/* 打字指示器：只在生成中显示，和上面的空气泡互斥 */}
-        {isGenerating ? (
-          <div className="flex items-start gap-2.5">
-            <div
-              className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-              style={{ backgroundColor: `${themeColor}26` }}
-            >
-              <span className="text-[11px] font-semibold" style={{ color: themeColor }}>
-                AI
-              </span>
-            </div>
-            <div className="flex items-center gap-1 rounded-2xl rounded-tl-md border border-white/60 bg-white/85 px-4 py-3 shadow-card">
-              {[0, 1, 2].map((index) => (
-                <span
-                  key={index}
-                  className="h-1.5 w-1.5 animate-bounce rounded-full bg-ink-faint"
-                  style={{ animationDelay: `${index * 120}ms` }}
-                />
-              ))}
-            </div>
+                  ) : null}
+                </>
+            )}
           </div>
-        ) : null}
+        </div>
 
-        {/* 滚动锚点：始终位于列表最底部 */}
-        <div ref={bottomRef} aria-hidden className="h-px w-full" />
+        {showNewContent ? (
+          <button
+            type="button"
+            aria-label="有新内容，回到底部"
+            onClick={jumpToLatest}
+            className="app-no-drag absolute bottom-4 left-1/2 z-30 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-white/70 bg-white/90 px-3 py-1.5 text-[11px] font-medium text-ink shadow-card backdrop-blur-md transition-colors hover:bg-white"
+          >
+            <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+            有新内容
+            <ArrowDown className="h-3.5 w-3.5" strokeWidth={2} />
+          </button>
+        ) : null}
       </div>
 
       {/* 输入区 */}
-      <footer className="shrink-0 border-t border-white/50 bg-white/40 px-5 py-4">
+      <footer
+        ref={footerRef}
+        className="shrink-0 border-t border-white/50 bg-white/40 px-5 py-4"
+      >
         {voiceEnabled ? (
           <div className="mb-2 flex min-h-5 items-center gap-2 text-[11px] text-ink-soft">
             <span
@@ -639,7 +1125,7 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
                   : '说点什么…（Enter 发送 / Shift+Enter 换行）'
             }
             aria-label="对话输入框"
-            className="max-h-28 min-h-11 min-w-0 flex-1 resize-none rounded-2xl border border-white/70 bg-white/70 px-4 py-3 text-sm leading-relaxed text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/80 disabled:cursor-not-allowed disabled:opacity-60"
+            className="min-w-0 flex-1 resize-none rounded-2xl border border-white/70 bg-white/70 px-4 py-3 text-sm leading-relaxed text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/80 disabled:cursor-not-allowed disabled:opacity-60"
           />
 
           <button

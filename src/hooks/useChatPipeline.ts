@@ -193,6 +193,8 @@ export interface ChatPipelineOptions {
 export interface ChatPipeline {
   messages: Message[]
   isGenerating: boolean
+  /** 当前流式写入的 assistant id；仅渲染用，不进入消息持久字段 */
+  streamingMessageId: string | null
   addSystemMessage: (content: string) => void
   appendAssistantMessage: (text: string, speakMode?: AssistantSpeakMode) => void
   handleLive2DInteraction: (dialogue: string) => void
@@ -1300,6 +1302,8 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
   return {
     messages,
     isGenerating,
+    streamingMessageId:
+      isGenerating ? (activeAssistantRef.current?.messageId ?? null) : null,
     addSystemMessage,
     appendAssistantMessage,
     handleLive2DInteraction,

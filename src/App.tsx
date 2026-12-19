@@ -29,6 +29,7 @@ import MediaControlBar from '@/components/MediaControlBar'
 import ParticleOverlay from '@/components/ParticleOverlay'
 import QuickInputBar from '@/components/QuickInputBar'
 import TodayPanel from '@/components/TodayPanel'
+import ToastHost from '@/components/ToastHost'
 import WeatherSuggestionToast from '@/components/WeatherSuggestionToast'
 import { HAND_GESTURE_LABELS } from '@/core/gestureTypes'
 import { useChatPipeline } from '@/hooks/useChatPipeline'
@@ -116,6 +117,7 @@ export default function App(): ReactElement {
   const {
     messages,
     isGenerating,
+    streamingMessageId,
     addSystemMessage,
     appendAssistantMessage,
     submitUserInput,
@@ -162,6 +164,7 @@ export default function App(): ReactElement {
   const chatAreaRef = useRef<ChatAreaHandle | null>(null)
   const [quickInputOpen, setQuickInputOpen] = useState<boolean>(false)
   const [quickInputSeed, setQuickInputSeed] = useState<string>('')
+  const [composerFooterHeight, setComposerFooterHeight] = useState<number>(96)
 
   // 财务图表：首次打开才挂载懒加载组件（AI 的 show_expenses 也会把 open 置 true）
   useEffect(() => {
@@ -202,6 +205,10 @@ export default function App(): ReactElement {
       }
     })
   }
+
+  const handleComposerFooterHeightChange = useCallback((height: number): void => {
+    setComposerFooterHeight((previous) => (previous === height ? previous : height))
+  }, [])
 
   /** 打开设置：先挂载懒加载组件，Suspense 会立即显示抽屉占位 */
   const handleOpenSettings = useCallback((requestedTab?: SettingsTabId): void => {
@@ -457,6 +464,8 @@ export default function App(): ReactElement {
           messages={messages}
           onSendMessage={handleSendMessage}
           isGenerating={isGenerating}
+          streamingMessageId={streamingMessageId}
+          onComposerFooterHeightChange={handleComposerFooterHeightChange}
           voiceEnabled={voice.enabled}
           voiceState={voice.state}
           voiceInterim={voice.interim}
@@ -553,6 +562,8 @@ export default function App(): ReactElement {
           </div>
         </div>
       ) : null}
+
+      <ToastHost bottomOffset={composerFooterHeight} />
 
       <QuickInputBar
         open={quickInputOpen}
