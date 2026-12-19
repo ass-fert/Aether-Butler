@@ -64,6 +64,8 @@ export const IPC_CHANNELS = {
   pluginList: 'plugin:list',
   /** 重新扫描/加载插件 */
   pluginReload: 'plugin:reload',
+  /** 持久化并切换单个插件启用状态 */
+  pluginSetEnabled: 'plugin:set-enabled',
   /** 在资源管理器中打开插件目录 */
   pluginOpenDir: 'plugin:open-dir',
   /** 读取局域网遥控服务器状态 */
@@ -599,11 +601,23 @@ export interface PluginInfo {
   name: string
   hooks: PluginEventName[]
   error: string | null
+  /** 持久化启用状态；禁用插件不执行代码。 */
+  enabled: boolean
+  /** 最近一次加载尝试的毫秒时间戳；未加载过为 null。 */
+  lastLoadedAt: number | null
+  /** 当前登记的活跃定时器数量。 */
+  timerCount: number
 }
 
 export interface PluginListResult {
   dir: string
   plugins: PluginInfo[]
+}
+
+export interface PluginToggleResult {
+  ok: boolean
+  error?: string
+  list: PluginListResult
 }
 
 /** 插件 api.emit() 广播到渲染进程的事件 */
@@ -908,6 +922,9 @@ export interface ButlerApi {
 
   /** 重新扫描插件目录 */
   reloadPlugins: () => Promise<PluginListResult>
+
+  /** 切换单个插件启用状态；参数非法或写入失败时 ok=false。 */
+  setPluginEnabled: (file: string, enabled: boolean) => Promise<PluginToggleResult>
 
   /** 在资源管理器中打开插件目录 */
   openPluginDir: () => Promise<boolean>

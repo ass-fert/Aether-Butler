@@ -59,6 +59,7 @@ import {
   type PluginHookResult,
   type PluginInfo,
   type PluginListResult,
+  type PluginToggleResult,
   type ReminderMissedItem,
   type ReminderMissedPayload,
   type ReminderTriggeredPayload,
@@ -1119,6 +1120,19 @@ function normalizePluginInfo(raw: unknown): PluginInfo | null {
     name: name.slice(0, 80),
     hooks: [...new Set(hooks)],
     error: typeof raw['error'] === 'string' ? raw['error'].slice(0, 500) : null,
+    enabled: raw['enabled'] !== false,
+    lastLoadedAt:
+      typeof raw['lastLoadedAt'] === 'number' &&
+      Number.isFinite(raw['lastLoadedAt']) &&
+      raw['lastLoadedAt'] >= 0
+        ? Math.trunc(raw['lastLoadedAt'])
+        : null,
+    timerCount:
+      typeof raw['timerCount'] === 'number' &&
+      Number.isFinite(raw['timerCount']) &&
+      raw['timerCount'] > 0
+        ? Math.trunc(raw['timerCount'])
+        : 0,
   }
 }
 
@@ -1132,6 +1146,25 @@ function normalizePluginListResult(raw: unknown): PluginListResult {
       .map(normalizePluginInfo)
       .filter((plugin): plugin is PluginInfo => plugin !== null),
   }
+}
+
+function normalizePluginToggleResult(raw: unknown): PluginToggleResult {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      error: '插件状态返回格式不正确',
+      list: { dir: '', plugins: [] },
+    }
+  }
+  const list = normalizePluginListResult(raw['list'])
+  if (raw['ok'] === true) {
+    return { ok: true, list }
+  }
+  const error =
+    typeof raw['error'] === 'string' && raw['error'].length > 0
+      ? raw['error'].slice(0, 300)
+      : '切换插件状态失败'
+  return { ok: false, error, list }
 }
 
 function normalizeLanClientMessage(raw: unknown): LanClientMessage | null {
@@ -1860,6 +1893,38 @@ const api = {
     } catch (error: unknown) {
       console.error('[preload] 重新加载插件失败:', toMessage(error))
       return { dir: '', plugins: [] }
+    }
+  },
+
+  setPluginEnabled: async (
+    file: string,
+    enabled: boolean,
+  ): Promise<PluginToggleResult> => {
+    try {
+      if (
+        typeof file !== 'string' ||
+        file.length === 0 ||
+        file.length > 255 ||
+        typeof enabled !== 'boolean'
+      ) {
+        return {
+          ok: false,
+          error: '插件启用参数无效',
+          list: { dir: '', plugins: [] },
+        }
+      }
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.pluginSetEnabled, {
+        file,
+        enabled,
+      })
+      return normalizePluginToggleResult(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 切换插件启用状态失败:', toMessage(error))
+      return {
+        ok: false,
+        error: '切换插件启用状态失败',
+        list: { dir: '', plugins: [] },
+      }
     }
   },
 

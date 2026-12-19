@@ -339,14 +339,14 @@ export const SETTINGS_CATEGORIES: Record<SettingsTabId, SettingsCategoryMeta> = 
   plugins: {
     id: 'plugins',
     label: '插件系统',
-    description: '扫描本地插件目录，查看钩子与加载状态',
+    description: '扫描本地插件目录，查看钩子、启用状态与定时器',
     icon: Puzzle,
-    keywords: ['插件', 'Plugin', '脚本', '扩展', '钩子', '目录'],
+    keywords: ['插件', 'Plugin', '脚本', '扩展', '钩子', '目录', '启用', '禁用', '状态', '定时器'],
     fields: [
       {
         id: 'plugins-list',
         label: '插件列表',
-        keywords: ['插件', '列表', '加载', '重载', '钩子', '错误'],
+        keywords: ['插件', '列表', '加载', '重载', '钩子', '错误', '启用', '禁用', '状态', '定时器'],
       },
       {
         id: 'plugins-dir',

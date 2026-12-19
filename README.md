@@ -60,7 +60,7 @@
 - 💰 **Finance control center** — monthly total/category budgets, live KPI progress, a red budget line on the trend chart, and savings goals with +50/+100 deposits. The AI receives the current budget and goal context before every reply, so it can gently push back on large impulse purchases.
 - 🧠 **Local RAG memory** — conversations and notes are embedded on-device with `@xenova/transformers` in a Worker + `voy-search`; the top matching memories are injected into the prompt, so she remembers your projects without sending your history to a vector cloud.
 - 🎭 **Multi-character profiles** — each character owns its Live2D model, avatar, system prompt, and TTS voice. Switch from the title bar and the stage, prompt, and voice follow in one click.
-- 🧩 **Trusted local plugins** — drop a `.js` / `.cjs` into `userData/plugins` to hook `onUserInput`, `onAIResponse`, and `onActionTriggered`. Plugins run in a restricted `vm` context with `fetch`, logging, and an `emit()` event bus — no `require`, no `process`.
+- 🧩 **Trusted local plugins** — drop a `.js` / `.cjs` into `userData/plugins` to hook `onUserInput`, `onAIResponse`, and `onActionTriggered`. Plugins run in a restricted `vm` context with `fetch`, logging, and an `emit()` event bus — no `require`, no `process`. Enable/disable state is stored per filename in `userData/plugins-state.json`; plugin timers are cleaned on disable, reload, and quit.
 - 📱 **LAN phone companion** — turn on the local server and scan the QR code. Your phone becomes a chat input, media remote, and motion panel; the same 6-digit token guards the WebSocket upgrade with a hard 403.
 - 🎛️ **System-aware body** — Windows SMTC media controls, BPM / microphone-driven rhythm, MediaPipe hand gestures, camera gaze, and a proactive heartbeat that lets her start the conversation when you've been quiet.
 
@@ -75,7 +75,7 @@
 - 💰 **财务控制中心**：总预算 / 分类预算、KPI 进度条、趋势图预算红线、攒钱目标与 +50/+100 快捷存入；每轮对话前把预算与目标注入 Prompt，大额消费会被温柔劝阻。
 - 🧠 **本地 RAG 记忆**：对话与笔记用 `@xenova/transformers` 在 Worker 里本地向量化，`voy-search` 检索 top-3 注入 Prompt；不上传聊天记录，也能记住你的项目。
 - 🎭 **多角色**：每个角色独立拥有 Live2D 模型、头像、人设与 TTS 音色；标题栏一键切换，舞台、Prompt、音色同步更新。
-- 🧩 **本地插件**：把 `.js` / `.cjs` 放进 `userData/plugins`，即可挂 `onUserInput` / `onAIResponse` / `onActionTriggered`；插件在受限 `vm` 上下文里运行，只有 `fetch`、日志与 `emit()`，没有 `require` / `process`。
+- 🧩 **本地插件**：把 `.js` / `.cjs` 放进 `userData/plugins`，即可挂 `onUserInput` / `onAIResponse` / `onActionTriggered`；插件在受限 `vm` 上下文里运行，只有 `fetch`、日志与 `emit()`，没有 `require` / `process`。启用/禁用状态按文件名保存在 `userData/plugins-state.json`；禁用、重载和退出时会清理插件定时器。
 - 📱 **手机遥控**：打开局域网服务器扫码即可把手机变成聊天输入、媒体遥控和动作面板；6 位 Token 校验 WebSocket 握手，错误直接 403。
 - 🎛️ **系统感知身体**：Windows SMTC 媒体控制、麦克风 BPM 律动、MediaPipe 手势、摄像头视线跟随，以及在你安静太久时主动开口的心跳问候。
 
@@ -92,7 +92,12 @@
 | 🧵 **Hooks, not a god component** | v1.0.0 split the old 1,400-line `App.tsx` into `useChatPipeline`, `useSystemIntegration`, and `useMediaPlayback`; UI layout and business logic no longer share a closure. |
 | 📱 **LAN is opt-in** | The Express + `ws` server binds only when you flip the switch, falls back from 8080 to 8089 on conflict, validates the 6-digit token before the WebSocket handshake, and closes HTTP/WS on quit. |
 | 🧩 **Plugin boundary** | Plugins get a `vm` context with `codeGeneration` disabled and no Node globals. The sandbox is not a hard security boundary — install only scripts you trust. |
+| 🧯 **Lifecycle safety** | A single-instance lock is taken before `app.whenReady()`; a second launch only focuses the existing window. `before-quit` runs async cleanup in three phases (triggers → network → database) with a 4 s default total timeout (`BUTLER_QUIT_TIMEOUT_MS`, clamped to 3–5 s); failures or timeouts never block exit. Plugin timers and hook results are released on disable, reload, and quit. |
 | 🧪 **Release gate** | `npm run typecheck` + `npm run build` run on every release; `npm run pack` verifies the asar layout and native modules before tagging. |
+
+### Quit cleanup debugging · 退出清理调试
+
+Exit cleanup logs use the `[lifecycle]` prefix and record per-module status, duration, error type name, and a safe resource snapshot (booleans/counts/port only). To verify the total-timeout fallback, explicitly set `BUTLER_DEBUG_HANG_DISPOSE=<module-name>` (for example `plugins`). The named task never settles, consumes the remaining total budget, and the remaining phases are logged as `skipped` before `app.exit(0)`. This switch is **off by default** in both development and packaged builds; it activates only when the environment variable is explicitly set, and should be used for local acceptance/debugging only.
 
 ### v1.0.0 architecture · 重构后的前端分层
 
