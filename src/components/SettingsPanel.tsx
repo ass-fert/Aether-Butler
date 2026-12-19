@@ -59,6 +59,7 @@ const SECTION_COMPONENTS: Record<SettingsTabId, LazyExoticComponent<SettingsComp
   reminders: lazy(() => import('@/components/RemindersSection')),
   lan: lazy(() => import('@/components/LanRemoteSection')),
   plugins: lazy(() => import('@/components/PluginSection')),
+  health: lazy(() => import('@/components/HealthSection')),
   about: lazy(() => import('@/components/AboutSection')),
 }
 
@@ -94,6 +95,17 @@ export default function SettingsPanel({
   const contentRef = useRef<HTMLDivElement | null>(null)
   const tabBeforeSearchRef = useRef<SettingsTabId>(activeTab)
   const wasSearchingRef = useRef<boolean>(false)
+
+  /**
+   * 健康中心等 Section 的「去设置」动作：
+   * - 清空搜索，避免目标分类不在当前搜索结果里时被自动跳回；
+   * - 同步 search 记忆的 ref，保证清空搜索的恢复逻辑不会覆盖目标分类。
+   */
+  const handleSelectTab = useCallback((tab: SettingsTabId): void => {
+    tabBeforeSearchRef.current = tab
+    setActiveTab(tab)
+    setQuery('')
+  }, [])
 
   const normalizedQuery = normalizeSearchQuery(query)
   const hasSearch = normalizedQuery.length > 0
@@ -494,6 +506,7 @@ export default function SettingsPanel({
                                     key={activeTab}
                                     themeColor={safeThemeColor}
                                     active
+                                    onSelectTab={handleSelectTab}
                                   />
                                 </Suspense>
                               </ErrorBoundary>

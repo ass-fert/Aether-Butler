@@ -2,6 +2,7 @@ import {
   Bell,
   Bot,
   Cloud,
+  HeartPulse,
   Info,
   Link as LinkIcon,
   Mic,
@@ -31,6 +32,7 @@ export type SettingsTabId =
   | 'reminders'
   | 'lan'
   | 'plugins'
+  | 'health'
   | 'about'
 
 export type SettingsGroupId = 'basic' | 'perception' | 'system' | 'about'
@@ -74,7 +76,7 @@ export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
   {
     id: 'system',
     label: '系统与生态',
-    items: ['services', 'reminders', 'lan', 'plugins'],
+    items: ['services', 'reminders', 'lan', 'plugins', 'health'],
   },
   {
     id: 'about',
@@ -355,6 +357,73 @@ export const SETTINGS_CATEGORIES: Record<SettingsTabId, SettingsCategoryMeta> = 
       },
     ],
   },
+  health: {
+    id: 'health',
+    label: '健康中心',
+    description: '只读聚合各能力状态，定位缺失项并导出脱敏诊断包',
+    icon: HeartPulse,
+    keywords: [
+      '健康',
+      '状态',
+      '诊断',
+      'capability',
+      'cubism',
+      '语音模型',
+      '数据库',
+      'API Key',
+      '密钥',
+      '能力',
+      '服务',
+    ],
+    fields: [
+      {
+        id: 'health-summary',
+        label: '整体状态',
+        keywords: [
+          '整体状态',
+          '健康',
+          '状态',
+          '摘要',
+          '正常',
+          '需要处理',
+          '检查中',
+          '诊断',
+        ],
+      },
+      {
+        id: 'health-capabilities',
+        label: '能力清单',
+        keywords: [
+          '能力',
+          'capability',
+          '能力清单',
+          'cubism',
+          'Cubism Core',
+          '语音模型',
+          '数据库',
+          'API Key',
+          '密钥',
+          '原生模块',
+          '插件',
+          '服务',
+          '提醒',
+          '局域网',
+          'MQTT',
+          'SMTP',
+          '更新',
+          'RAG',
+          '记忆',
+          '摄像头',
+          '麦克风',
+        ],
+      },
+      {
+        id: 'health-export',
+        label: '诊断包',
+        keywords: ['诊断', '诊断包', '导出', 'zip', '日志', '脱敏', '打开目录'],
+      },
+    ],
+  },
   about: {
     id: 'about',
     label: '版本与日志',
@@ -374,8 +443,8 @@ export const SETTINGS_CATEGORIES: Record<SettingsTabId, SettingsCategoryMeta> = 
       },
       {
         id: 'about-logs',
-        label: '诊断日志',
-        keywords: ['日志', 'log', '诊断', '排错', '导出'],
+        label: '诊断包与日志',
+        keywords: ['日志', 'log', '诊断', '诊断包', 'zip', '脱敏', '排错', '导出', '打开日志目录'],
       },
       {
         id: 'about-reset',
