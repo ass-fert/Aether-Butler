@@ -6,8 +6,10 @@ import {
   Info,
   Link as LinkIcon,
   Mic,
+  Monitor,
   Palette,
   Puzzle,
+  ShieldCheck,
   Smartphone,
   User,
   type LucideIcon,
@@ -28,6 +30,8 @@ export type SettingsTabId =
   | 'visual'
   | 'voice'
   | 'environment'
+  | 'proactivity'
+  | 'desktop'
   | 'services'
   | 'reminders'
   | 'lan'
@@ -71,12 +75,12 @@ export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
   {
     id: 'perception',
     label: '交互感知',
-    items: ['voice', 'environment'],
+    items: ['voice', 'environment', 'proactivity'],
   },
   {
     id: 'system',
     label: '系统与生态',
-    items: ['services', 'reminders', 'lan', 'plugins', 'health'],
+    items: ['desktop', 'services', 'reminders', 'lan', 'plugins', 'health'],
   },
   {
     id: 'about',
@@ -255,9 +259,9 @@ export const SETTINGS_CATEGORIES: Record<SettingsTabId, SettingsCategoryMeta> = 
   environment: {
     id: 'environment',
     label: '环境与天气',
-    description: '天气同步、所在城市与主动问候的节奏',
+    description: '天气同步与所在城市',
     icon: Cloud,
-    keywords: ['环境', '天气', '城市', '温度', '主动问候', '关怀', '心跳'],
+    keywords: ['环境', '天气', '城市', '温度', '刷新'],
     fields: [
       {
         id: 'env-auto-weather',
@@ -270,14 +274,105 @@ export const SETTINGS_CATEGORIES: Record<SettingsTabId, SettingsCategoryMeta> = 
         keywords: ['城市', '位置', '地点', '天气'],
       },
       {
-        id: 'env-proactive',
-        label: '主动问候',
-        keywords: ['主动', '问候', '心跳', '关怀', '搭话'],
-      },
-      {
         id: 'env-current',
         label: '当前天气',
         keywords: ['当前天气', '温度', '晴', '雨', '雪'],
+      },
+    ],
+  },
+  proactivity: {
+    id: 'proactivity',
+    label: '主动行为',
+    description: '统一管理主动问候、勿扰时段、抑制源、每日上限与连续忽略降频',
+    icon: ShieldCheck,
+    keywords: [
+      '主动',
+      '主动行为',
+      '勿扰',
+      '静默',
+      '心跳',
+      '免打扰',
+      'DND',
+      '降频',
+      '每日上限',
+      '全屏',
+      '专注',
+    ],
+    fields: [
+      {
+        id: 'proactivity-master',
+        label: '开启主动问候',
+        keywords: ['主动', '问候', '心跳', '关怀', '搭话', '开启'],
+      },
+      {
+        id: 'proactivity-quiet',
+        label: '勿扰时段',
+        keywords: ['勿扰', '免打扰', 'DND', '安静', '夜间', '时段', '静默'],
+      },
+      {
+        id: 'proactivity-limits',
+        label: '每日上限',
+        keywords: ['每日', '上限', '次数', '频次', '额度', '天气', '问候', '心跳'],
+      },
+      {
+        id: 'proactivity-ignore',
+        label: '连续忽略降频',
+        keywords: ['忽略', '降频', '暂停', '沉默', '心跳'],
+      },
+      {
+        id: 'proactivity-suppression',
+        label: '抑制源',
+        keywords: ['抑制', '全屏', '专注', '静默', '会议', '通话', '焦点'],
+      },
+      {
+        id: 'proactivity-silence',
+        label: '立即静默',
+        keywords: ['静默', '一键', '恢复', '安静', '免打扰'],
+      },
+      {
+        id: 'proactivity-last',
+        label: '上次交互与主动问候',
+        keywords: ['上次', '交互', '主动', '问候', '心跳'],
+      },
+    ],
+  },
+  desktop: {
+    id: 'desktop',
+    label: '桌面与启动',
+    description: '托盘、关闭到托盘、开机自启与快捷输入全局快捷键',
+    icon: Monitor,
+    keywords: [
+      '桌面',
+      '托盘',
+      '系统托盘',
+      '开机',
+      '自启',
+      '启动',
+      '快捷键',
+      '快捷输入',
+      '后台运行',
+      '关闭',
+    ],
+    fields: [
+      {
+        id: 'desktop-shortcut',
+        label: '快捷输入快捷键',
+        keywords: ['快捷键', '全局快捷键', '快捷输入', '快捷条', 'Alt+Space', '唤醒'],
+      },
+      {
+        id: 'desktop-close-to-tray',
+        label: '关闭到托盘',
+        keywords: ['托盘', '关闭', '后台', '最小化', '退出'],
+      },
+      {
+        id: 'desktop-autostart',
+        label: '开机自启',
+        keywords: ['开机', '自启', '开机启动', '登录', '启动'],
+      },
+      {
+        id: 'desktop-tray-info',
+        label: '托盘菜单',
+        keywords: ['托盘菜单', '显示', '隐藏', '静默', '退出'],
       },
     ],
   },
