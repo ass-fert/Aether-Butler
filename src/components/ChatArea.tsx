@@ -643,10 +643,11 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
         clearScrollEndTimer()
         el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
         // Chromium 支持 scrollend；超时兜底只用于少数未触发 scrollend 的平滑滚动。
+        // 目标距离可能很长，兜底不能太短，否则会提前把中间 scroll 当成用户滚动。
         scrollEndTimerRef.current = window.setTimeout(() => {
           scrollEndTimerRef.current = null
           finishProgrammaticScroll()
-        }, 700)
+        }, 1500)
         return
       }
       programmaticScrollRef.current = false
@@ -837,9 +838,21 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
     input.style.overflowY = result.shouldScroll ? 'auto' : 'hidden'
   }, [])
 
+  const reportComposerFooterHeight = useCallback((): void => {
+    if (onComposerFooterHeightChange === undefined) {
+      return
+    }
+    const footer = footerRef.current
+    if (footer === null) {
+      return
+    }
+    onComposerFooterHeightChange(footer.offsetHeight)
+  }, [onComposerFooterHeightChange])
+
   useLayoutEffect(() => {
     resizeComposer()
-  }, [text, resizeComposer])
+    reportComposerFooterHeight()
+  }, [text, resizeComposer, reportComposerFooterHeight])
 
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') {
@@ -857,12 +870,13 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
       }
       lastWidth = width
       resizeComposer()
+      reportComposerFooterHeight()
     })
     observer.observe(input)
     return () => {
       observer.disconnect()
     }
-  }, [resizeComposer])
+  }, [reportComposerFooterHeight, resizeComposer])
 
   useEffect(() => {
     if (onComposerFooterHeightChange === undefined) {
@@ -872,19 +886,16 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
     if (footer === null) {
       return
     }
-    const report = (): void => {
-      onComposerFooterHeightChange(footer.offsetHeight)
-    }
-    report()
+    reportComposerFooterHeight()
     if (typeof ResizeObserver === 'undefined') {
       return
     }
-    const observer = new ResizeObserver(report)
+    const observer = new ResizeObserver(reportComposerFooterHeight)
     observer.observe(footer)
     return () => {
       observer.disconnect()
     }
-  }, [onComposerFooterHeightChange])
+  }, [onComposerFooterHeightChange, reportComposerFooterHeight])
 
   const trimmedText = text.trim()
   const canSend = !isGenerating && trimmedText.length > 0
