@@ -317,13 +317,13 @@ export function registerAiIpc(): void {
     },
   )
 
-  ipcMain.handle(IPC_CHANNELS.aiAbort, (_event, raw: unknown): boolean => {
+  ipcMain.handle(IPC_CHANNELS.aiAbort, (event, raw: unknown): boolean => {
     const requestId = extractRequestId(raw)
     if (requestId === null) {
       return false
     }
     const active = activeRequests.get(requestId)
-    if (active === undefined) {
+    if (active === undefined || active.sender.isDestroyed() || active.sender.id !== event.sender.id) {
       return false
     }
     active.controller.abort()

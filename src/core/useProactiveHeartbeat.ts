@@ -110,7 +110,8 @@ export function useProactiveHeartbeat(options: ProactiveHeartbeatOptions): void 
             { extraSystemLines: [buildHeartbeatPrompt(trigger)] },
           )
 
-          const activeCharacter = state.characters[state.currentCharacterId]
+          const latest = useAppStore.getState()
+          const activeCharacter = latest.characters[latest.currentCharacterId]
           const parsed = parseAIResponse(raw, {
             emptyReplyFallback: resolveEmptyReplyFallback(activeCharacter),
           })
