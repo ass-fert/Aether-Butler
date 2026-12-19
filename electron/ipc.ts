@@ -146,6 +146,7 @@ const DB_ACTIONS: readonly DbAction[] = [
   'list_reminders',
   'mark_reminder_notified',
   'snooze_reminder',
+  'list_recent_expenses',
 ]
 
 /** 数据库动作白名单：类型层面已限制，运行时再挡一次（防止渲染进程传任意字符串） */

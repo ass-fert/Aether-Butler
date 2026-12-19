@@ -366,6 +366,7 @@ export type DbAction =
   | 'list_reminders'
   | 'mark_reminder_notified'
   | 'snooze_reminder'
+  | 'list_recent_expenses'
 
 /** 落库来源：B 的输入来源 + AI 动作来源 */
 export type RecordSource = 'text' | 'voice' | 'lan' | 'clipboard' | 'plugin' | 'ai'
@@ -413,6 +414,16 @@ export interface CategoryExpenseTotal {
 export interface DailyExpenseTotal {
   date: string
   total: number
+}
+
+/** 最近记账记录（财务卡片流）；按 date DESC, id DESC 返回 */
+export interface RecentExpenseRecord {
+  id: number
+  amount: number
+  category: string
+  desc: string
+  date: string
+  createdAt: number
 }
 
 /**

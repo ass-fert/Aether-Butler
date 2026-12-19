@@ -623,6 +623,43 @@ export function getRecentExpensesTrend(days: number): DailyExpenseTotal[] {
   return result
 }
 
+function assertOnlyFields(
+  input: Record<string, unknown>,
+  allowed: readonly string[],
+  label: string,
+): void {
+  for (const key of Object.keys(input)) {
+    if (!allowed.includes(key)) {
+      throw new Error(`${label} 不接受字段: ${key}`)
+    }
+  }
+}
+
+/**
+ * 最近记账记录（财务卡片流的“查看全部”）。
+ * expenses 表使用硬删除，没有 deleted_at；limit 上限 50，超过时裁剪。
+ */
+export function listRecentExpenses(input: unknown): ExpenseRecord[] {
+  if (!isRecord(input)) {
+    throw new Error('参数必须是对象')
+  }
+  assertOnlyFields(input, ['limit'], 'list_recent_expenses')
+  const rawLimit = input['limit']
+  if (typeof rawLimit !== 'number' || !Number.isInteger(rawLimit) || rawLimit < 1) {
+    throw new Error('limit 必须为正整数')
+  }
+  const limit = Math.min(rawLimit, 50)
+  const rows = requireDb()
+    .prepare(
+      `SELECT id, amount, category, desc, date, created_at
+       FROM expenses
+       ORDER BY date DESC, id DESC
+       LIMIT ?`,
+    )
+    .all(limit) as ExpenseRow[]
+  return rows.map(mapExpense)
+}
+
 /** 加一条日程 */
 export function addTask(input: unknown): TaskRecord {
   if (!isRecord(input)) {
@@ -886,6 +923,9 @@ export function runDbOperation(action: DbAction, payload: unknown): IpcResult {
       }
       case 'snooze_reminder': {
         return { ok: true, data: snoozeReminderRecord(payload) }
+      }
+      case 'list_recent_expenses': {
+        return { ok: true, data: listRecentExpenses(payload) }
       }
       default: {
         const exhaustive: never = action
