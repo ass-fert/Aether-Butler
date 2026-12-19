@@ -16,6 +16,21 @@ import { parseTimeExpression } from './timeParser'
 
 export type LocalCommandSource = 'text' | 'voice' | 'lan' | 'clipboard' | 'plugin'
 
+export const LOCAL_COMMAND_SOURCES: readonly LocalCommandSource[] = [
+  'text',
+  'voice',
+  'lan',
+  'clipboard',
+  'plugin',
+]
+
+export function isLocalCommandSource(value: unknown): value is LocalCommandSource {
+  return (
+    typeof value === 'string' &&
+    LOCAL_COMMAND_SOURCES.some((source) => source === value)
+  )
+}
+
 export type LocalCommandKind =
   | 'add_expense'
   | 'add_todo'

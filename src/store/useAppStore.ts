@@ -15,6 +15,10 @@ import {
   normalizeEmptyReplyFallback,
 } from '../core/characterFallback'
 import { stashLegacyAiKey } from '../core/aiKeyMigration'
+import {
+  isLocalCommandSource,
+  type LocalCommandSource,
+} from '../core/localCommandRouter'
 
 /**
  * 全局状态中枢（Sprint 2.1）
@@ -278,6 +282,15 @@ export interface CharacterProfile {
   emptyReplyFallback?: string
 }
 
+/** 本地提醒（Batch B 暂存于 Zustand；Batch C 迁移到 DB） */
+export interface LocalReminder {
+  id: string
+  title: string
+  dueAt: number
+  createdAt: number
+  source?: LocalCommandSource
+}
+
 export interface AppState {
   ai: AiConfig
   /** 由主进程 ai:get-key-status 同步的 Key 状态；不持久化 */
@@ -293,6 +306,10 @@ export interface AppState {
   budgets: BudgetConfig
   /** 攒钱目标列表 */
   savingGoals: SavingGoal[]
+  /** 本地提醒（Batch B）；到点通知在 Batch C 接入 */
+  localReminders: LocalReminder[]
+  /** 静默模式：运行时状态，不持久化 */
+  silentMode: boolean
   /** 角色档案表；key 是稳定 id，切换时只改 currentCharacterId */
   characters: Record<string, CharacterProfile>
   currentCharacterId: string
@@ -323,6 +340,15 @@ export interface AppState {
   expensePanelRefreshKey: number
   updateAi: (payload: Partial<AppState['ai']>) => void
   setAiKeyStatus: (status: AiKeyStatus) => void
+  setSilentMode: (silent: boolean) => void
+  /** 新增本地提醒；非法输入或达到上限返回 null */
+  addLocalReminder: (input: {
+    title: string
+    dueAt: number
+    source?: LocalCommandSource
+  }) => LocalReminder | null
+  /** 按 id 删除提醒；幂等：已不存在返回 false */
+  removeLocalReminder: (id: string) => boolean
   updateModel: (payload: Partial<AppState['model']>) => void
   updateLayout: (payload: Partial<AppState['layout']>) => void
   updateEnvironment: (payload: Partial<AppState['environment']>) => void
@@ -381,6 +407,7 @@ export type PersistedAppState = Pick<
   | 'lastActiveInteractionTime'
   | 'budgets'
   | 'savingGoals'
+  | 'localReminders'
   | 'characters'
   | 'currentCharacterId'
 >
@@ -390,9 +417,13 @@ export const PERSIST_KEY = 'ai-butler-storage'
 /**
  * 存储结构版本号：
  * v2 起 layout.particle 取代旧的 layout.particleEffect；
- * v3 起 ai.apiKey 移出 store（旧 Key 暂存后导入主进程 secureStore），角色补兜底句。
+ * v3 起 ai.apiKey 移出 store（旧 Key 暂存后导入主进程 secureStore），角色补兜底句；
+ * v4 起新增持久化 localReminders（Batch B 本地提醒；到点通知在 Batch C 接入）。
  */
-const PERSIST_VERSION = 3
+const PERSIST_VERSION = 4
+
+export const MAX_LOCAL_REMINDERS = 200
+const MAX_LOCAL_REMINDER_TITLE_LENGTH = 120
 
 /** 前端日志缓存上限：够覆盖一次崩溃前后的关键信息即可 */
 const MAX_CACHED_LOGS = 200
@@ -587,6 +618,7 @@ function createInitialPersistedState(): PersistedAppState {
     lastActiveInteractionTime: 0,
     budgets: { monthlyTotal: DEFAULT_BUDGETS.monthlyTotal, categoryLimits: {} },
     savingGoals: [],
+    localReminders: [],
     characters: { [DEFAULT_CHARACTER_ID]: { ...DEFAULT_CHARACTER } },
     currentCharacterId: DEFAULT_CHARACTER_ID,
   }
@@ -1147,10 +1179,86 @@ function withActiveCharacterPatch(
   }
 }
 
+function createLocalReminderId(existing: readonly LocalReminder[]): string {
+  let id = `reminder-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  while (existing.some((reminder) => reminder.id === id)) {
+    id = `reminder-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  }
+  return id
+}
+
+/** 清洗持久化的本地提醒：逐字段校验、按 id 去重、最多 200 条 */
+export function mergeLocalReminders(persisted: unknown): LocalReminder[] {
+  if (!Array.isArray(persisted)) {
+    return []
+  }
+  const reminders: LocalReminder[] = []
+  const ids = new Set<string>()
+
+  for (const raw of persisted) {
+    if (reminders.length >= MAX_LOCAL_REMINDERS) {
+      break
+    }
+    if (!isRecord(raw)) {
+      continue
+    }
+    const rawId = raw['id']
+    if (typeof rawId !== 'string') {
+      continue
+    }
+    const id = rawId.trim().slice(0, 80)
+    if (
+      id.length === 0 ||
+      id === '__proto__' ||
+      id === 'constructor' ||
+      id === 'prototype' ||
+      ids.has(id)
+    ) {
+      continue
+    }
+    const rawTitle = raw['title']
+    if (typeof rawTitle !== 'string') {
+      continue
+    }
+    const title = Array.from(rawTitle.trim())
+      .slice(0, MAX_LOCAL_REMINDER_TITLE_LENGTH)
+      .join('')
+    if (title.length === 0) {
+      continue
+    }
+    const rawDueAt = raw['dueAt']
+    if (typeof rawDueAt !== 'number' || !Number.isFinite(rawDueAt) || rawDueAt <= 0) {
+      continue
+    }
+    const dueAt = Math.trunc(rawDueAt)
+    if (dueAt <= 0) {
+      continue
+    }
+    const rawCreatedAt = raw['createdAt']
+    const createdAt =
+      typeof rawCreatedAt === 'number' && Number.isFinite(rawCreatedAt) && rawCreatedAt >= 0
+        ? Math.trunc(rawCreatedAt)
+        : dueAt
+    ids.add(id)
+    const reminder: LocalReminder = { id, title, dueAt, createdAt }
+    const rawSource = raw['source']
+    if (isLocalCommandSource(rawSource)) {
+      reminder.source = rawSource
+    }
+    reminders.push(reminder)
+  }
+
+  return reminders
+}
+
 /**
- * v1 → v2：把扁平的 layout.particleEffect 迁移进 layout.particle。
+ * 持久化迁移入口。
  *
- * mergeLayout 本身也能兜底处理旧结构，但 migrate 的职责是把「版本差异」
+ * v1 → v2：把扁平的 layout.particleEffect 迁移进 layout.particle。
+ * v2 → v3：旧 Key 移出 store 并暂存；角色补 emptyReplyFallback。
+ * v3 → v4：新增 localReminders（本地提醒默认空数组）。
+ *
+ * mergeLayout 等本身也能兜底处理旧结构，但 migrate 的职责是把「版本差异」
  * 显式收口一次；这样以后继续演进时，merge 只需要关心字段校验。
  */
 export function migratePersistedState(
@@ -1186,6 +1294,11 @@ export function migratePersistedState(
   // v2 → v3：旧 Key 移出 store 并暂存到独立 localStorage 键，角色补兜底句默认值。
   if (version < 3) {
     next = migrateV2StateToV3(next)
+  }
+
+  // v3 → v4：新增本地提醒数组（缺省为空，已存在则交给 merge 清洗）。
+  if (version < 4) {
+    next = migrateV3StateToV4(next)
   }
 
   return next as unknown as PersistedAppState
@@ -1224,6 +1337,13 @@ function migrateV2StateToV3(state: Record<string, unknown>): Record<string, unkn
   return next
 }
 
+function migrateV3StateToV4(state: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...state,
+    localReminders: mergeLocalReminders(state['localReminders']),
+  }
+}
+
 const persistOptions: PersistOptions<AppState, PersistedAppState> = {
   name: PERSIST_KEY,
   version: PERSIST_VERSION,
@@ -1239,6 +1359,7 @@ const persistOptions: PersistOptions<AppState, PersistedAppState> = {
     lastActiveInteractionTime: state.lastActiveInteractionTime,
     budgets: state.budgets,
     savingGoals: state.savingGoals,
+    localReminders: state.localReminders,
     characters: state.characters,
     currentCharacterId: state.currentCharacterId,
   }),
@@ -1266,6 +1387,7 @@ const persistOptions: PersistOptions<AppState, PersistedAppState> = {
       ),
       budgets: mergeBudgets(persisted['budgets']),
       savingGoals: mergeSavingGoals(persisted['savingGoals']),
+      localReminders: mergeLocalReminders(persisted['localReminders']),
       characters,
       currentCharacterId,
     }
@@ -1277,6 +1399,7 @@ export const useAppStore = create<AppState>()(
     (set) => ({
       ...INITIAL_STATE,
       aiKeyStatus: 'missing',
+      silentMode: false,
       voice: { ...DEFAULT_VOICE },
       logs: [],
       updateStatus: 'idle',
@@ -1295,6 +1418,7 @@ export const useAppStore = create<AppState>()(
               : state.characters,
         })),
       setAiKeyStatus: (status) => set({ aiKeyStatus: status }),
+      setSilentMode: (silent) => set({ silentMode: silent }),
       updateModel: (payload) =>
         set((state) => ({
           model: { ...state.model, ...payload },
@@ -1327,6 +1451,7 @@ export const useAppStore = create<AppState>()(
           // 它们描述的是「此刻的运行时」，恢复默认后不应该残留上一次的语音/更新状态。
           voice: { ...DEFAULT_VOICE },
           aiKeyStatus: 'missing',
+          silentMode: false,
           logs: [],
           updateStatus: 'idle',
           updateVersion: null,
@@ -1364,6 +1489,51 @@ export const useAppStore = create<AppState>()(
           updateVersion: version === undefined ? state.updateVersion : version,
         })),
       setCurrentMedia: (media) => set({ currentMedia: media }),
+      addLocalReminder: (input) => {
+        const trimmedTitle =
+          typeof input.title === 'string'
+            ? Array.from(input.title.trim())
+                .slice(0, MAX_LOCAL_REMINDER_TITLE_LENGTH)
+                .join('')
+            : ''
+        const dueAt =
+          typeof input.dueAt === 'number' && Number.isFinite(input.dueAt)
+            ? Math.trunc(input.dueAt)
+            : Number.NaN
+        if (trimmedTitle.length === 0 || !Number.isFinite(dueAt) || dueAt <= 0) {
+          return null
+        }
+        let created: LocalReminder | null = null
+        set((state) => {
+          if (state.localReminders.length >= MAX_LOCAL_REMINDERS) {
+            return state
+          }
+          const reminder: LocalReminder = {
+            id: createLocalReminderId(state.localReminders),
+            title: trimmedTitle,
+            dueAt,
+            createdAt: Date.now(),
+          }
+          if (isLocalCommandSource(input.source)) {
+            reminder.source = input.source
+          }
+          created = reminder
+          return { localReminders: [...state.localReminders, reminder] }
+        })
+        return created
+      },
+      removeLocalReminder: (id) => {
+        let removed = false
+        set((state) => {
+          const next = state.localReminders.filter((reminder) => reminder.id !== id)
+          if (next.length === state.localReminders.length) {
+            return state
+          }
+          removed = true
+          return { localReminders: next }
+        })
+        return removed
+      },
       updateProactive: (payload) =>
         set((state) => ({
           proactive: { ...state.proactive, ...payload },
