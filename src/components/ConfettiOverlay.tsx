@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { ReactElement } from 'react'
 import { CONFETTI_EVENT } from '@/core/celebration'
+import { useReducedMotion } from '@/hooks/useReducedMotion'
 
 interface ConfettiParticle {
   x: number
@@ -50,6 +51,7 @@ function createBurst(width: number, height: number): ConfettiParticle[] {
  */
 export default function ConfettiOverlay(): ReactElement {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const reducedMotion = useReducedMotion()
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -60,10 +62,6 @@ export default function ConfettiOverlay(): ReactElement {
     if (context === null) {
       return
     }
-
-    const reduceMotion =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches
 
     let particles: ConfettiParticle[] = []
     let frame = 0
@@ -123,7 +121,7 @@ export default function ConfettiOverlay(): ReactElement {
     }
 
     const handleBurst = (): void => {
-      if (reduceMotion) {
+      if (reducedMotion) {
         return
       }
       resize()
@@ -143,10 +141,13 @@ export default function ConfettiOverlay(): ReactElement {
       window.removeEventListener(CONFETTI_EVENT, handleBurst)
       if (frame !== 0) {
         window.cancelAnimationFrame(frame)
+        frame = 0
       }
+      // 偏好切换 / 卸载时清空粒子，避免重新允许动画后旧粒子突然出现。
+      particles = []
       context.clearRect(0, 0, window.innerWidth, window.innerHeight)
     }
-  }, [])
+  }, [reducedMotion])
 
   return (
     <canvas

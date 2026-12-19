@@ -9,6 +9,7 @@ import {
   Sparkles,
   ThumbsUp,
 } from 'lucide-react'
+import { MotionConfig } from 'framer-motion'
 import {
   lazy,
   Suspense,
@@ -291,6 +292,7 @@ export default function App(): ReactElement {
   }, [handleOpenQuickInput])
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="relative flex h-screen w-screen overflow-hidden bg-transparent">
       {/* ============ 背景层：给右侧毛玻璃提供可采样的内容 ============ */}
       <div aria-hidden className="pointer-events-none absolute inset-0 z-0">
@@ -603,5 +605,6 @@ export default function App(): ReactElement {
         onSubmit={handleQuickSubmit}
       />
     </div>
+    </MotionConfig>
   )
 }

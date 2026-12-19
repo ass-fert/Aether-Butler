@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import type { ReactElement } from 'react'
 import { useSleeping } from '@/core/sleepState'
 import { isRenderActive, useWindowFocused } from '@/core/windowFocus'
+import { useReducedMotion } from '@/hooks/useReducedMotion'
 import type { ParticleConfig, ParticleType } from '@/store/useAppStore'
 
 export interface ParticleOverlayProps {
@@ -164,7 +165,7 @@ function createParticle(type: ParticleType, width: number, height: number): Part
  * 4. 系统休眠或窗口失焦时只停 rAF，恢复后原粒子继续；
  * 5. 卸载时 cancelAnimationFrame + 断开 ResizeObserver + 清空画布。
  */
-export default function ParticleOverlay({ config }: ParticleOverlayProps): ReactElement {
+function ParticleOverlayCanvas({ config }: ParticleOverlayProps): ReactElement {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const configRef = useRef<ParticleConfig>(config)
   configRef.current = config
@@ -484,4 +485,17 @@ export default function ParticleOverlay({ config }: ParticleOverlayProps): React
       }`}
     />
   )
+}
+
+/**
+ * 系统要求减少动态效果时不挂载运行时：返回 null 会让上面的运行时卸载，
+ * 从而执行 cancelAnimationFrame / 断开 ResizeObserver / 清空画布。
+ * 偏好恢复后重新挂载并从头开始绘制。
+ */
+export default function ParticleOverlay({ config }: ParticleOverlayProps): ReactElement | null {
+  const reducedMotion = useReducedMotion()
+  if (reducedMotion) {
+    return null
+  }
+  return <ParticleOverlayCanvas config={config} />
 }

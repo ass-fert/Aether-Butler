@@ -13,6 +13,7 @@ import type { ComponentType, LazyExoticComponent, ReactElement } from 'react'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import { Button, IconButton, Input, Modal } from '@/components/ui'
 import { useFocusTrap } from '@/hooks/useFocusTrap'
+import { useReducedMotion } from '@/hooks/useReducedMotion'
 import {
   DEFAULT_SETTINGS_DEBOUNCE_MS,
   useDebouncedValue,
@@ -94,6 +95,7 @@ export default function SettingsPanel({
   const safeThemeColor = HEX_COLOR_PATTERN.test(rawThemeColor)
     ? rawThemeColor
     : DEFAULT_THEME_COLOR
+  const reducedMotion = useReducedMotion()
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>('ai')
   const [query, setQuery] = useState<string>('')
@@ -269,10 +271,10 @@ export default function SettingsPanel({
         <motion.div
           key="settings-layer"
           className="fixed inset-0 z-40"
-          initial={{ opacity: 0 }}
+          initial={{ opacity: reducedMotion ? 1 : 0 }}
           animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
+          exit={{ opacity: reducedMotion ? 1 : 0 }}
+          transition={{ duration: reducedMotion ? 0 : 0.18 }}
         >
           <button
             type="button"
@@ -287,10 +289,14 @@ export default function SettingsPanel({
             role="dialog"
             aria-modal="true"
             aria-labelledby="settings-title"
-            initial={{ x: '100%' }}
+            initial={{ x: reducedMotion ? 0 : '100%' }}
             animate={{ x: 0 }}
-            exit={{ x: '100%' }}
-            transition={{ type: 'spring', stiffness: 280, damping: 32 }}
+            exit={{ x: reducedMotion ? 0 : '100%' }}
+            transition={
+              reducedMotion
+                ? { duration: 0 }
+                : { type: 'spring', stiffness: 280, damping: 32 }
+            }
             className="absolute right-0 top-0 flex h-full w-[min(1120px,96vw)] flex-col overflow-hidden rounded-l-ui-xl border-l border-border bg-surface shadow-modal backdrop-blur-strong"
           >
             <ErrorBoundary section="设置面板" variant="panel">

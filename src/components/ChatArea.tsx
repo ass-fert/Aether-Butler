@@ -44,6 +44,7 @@ import {
   resolveMessageFoldControl,
   shouldMeasureMessageFold,
 } from '@/core/messageFold'
+import { useReducedMotion } from '@/hooks/useReducedMotion'
 import type { AiErrorCode } from '../../shared/ipc'
 
 /**
@@ -330,6 +331,7 @@ interface MessageRowProps {
   streaming: boolean
   viewportHeight: number
   isGenerating: boolean
+  reducedMotion: boolean
   copied: boolean
   retryText?: string
   retryProvenance?: UntrustedSource
@@ -346,6 +348,7 @@ const MessageRow = memo(function MessageRow({
   streaming,
   viewportHeight,
   isGenerating,
+  reducedMotion,
   copied,
   retryText,
   retryProvenance,
@@ -359,9 +362,9 @@ const MessageRow = memo(function MessageRow({
     if (message.receipt !== undefined) {
       return (
         <motion.div
-          initial={{ opacity: 0, y: 6 }}
+          initial={reducedMotion ? false : { opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.2, ease: 'easeOut' }}
+          transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: 'easeOut' }}
           className="flex justify-start"
         >
           <div className="max-w-[86%]">
@@ -376,9 +379,9 @@ const MessageRow = memo(function MessageRow({
     }
     return (
       <motion.div
-        initial={{ opacity: 0, y: 6 }}
+        initial={reducedMotion ? false : { opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.2, ease: 'easeOut' }}
+        transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: 'easeOut' }}
         className="flex justify-center"
       >
         <span className="max-w-[86%] rounded-full border border-white/60 bg-white/70 px-3 py-1 text-center text-[11px] leading-relaxed text-ink-soft shadow-card">
@@ -398,9 +401,9 @@ const MessageRow = memo(function MessageRow({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 10 }}
+      initial={reducedMotion ? false : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.2, ease: 'easeOut' }}
+      transition={reducedMotion ? { duration: 0 } : { duration: 0.2, ease: 'easeOut' }}
       className={`flex items-start gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}
     >
       {isUser ? null : (
@@ -519,6 +522,7 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
 }: ChatAreaProps, ref): ReactElement {
   // 主题色只订阅 layout 分块，避免 ai / model 变化导致对话区重渲染
   const themeColor = useAppStore((state) => state.layout.themeColor)
+  const reducedMotion = useReducedMotion()
 
   const [text, setText] = useState<string>('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
@@ -639,6 +643,15 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
         return
       }
       if (behavior === 'smooth') {
+        // 系统要求减少动态效果时，所有程序化滚动都立即到位。
+        if (reducedMotion) {
+          el.scrollTo({ top: el.scrollHeight, behavior: 'auto' })
+          programmaticScrollRef.current = false
+          clearScrollEndTimer()
+          commitAtBottom(true)
+          seenMessagesRef.current = messagesRef.current
+          return
+        }
         programmaticScrollRef.current = true
         clearScrollEndTimer()
         el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
@@ -656,7 +669,7 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
       commitAtBottom(true)
       seenMessagesRef.current = messagesRef.current
     },
-    [clearScrollEndTimer, commitAtBottom, finishProgrammaticScroll],
+    [reducedMotion, clearScrollEndTimer, commitAtBottom, finishProgrammaticScroll],
   )
 
   useEffect(() => {
@@ -991,6 +1004,7 @@ const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
                         streaming={streaming}
                         viewportHeight={viewportHeight}
                         isGenerating={isGenerating}
+                        reducedMotion={reducedMotion}
                         copied={copiedId === message.id}
                         retryText={retryTarget?.text}
                         retryProvenance={retryTarget?.provenance}

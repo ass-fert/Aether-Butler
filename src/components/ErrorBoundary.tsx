@@ -114,7 +114,7 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
             <button
               type="button"
               onClick={this.handleReset}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/70 bg-white/80 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white"
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/70 bg-white/80 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
             >
               <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
               重试渲染
@@ -122,7 +122,7 @@ export default class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBo
           </div>
 
           <details className="group mt-3 rounded-xl border border-white/60 bg-white/60 px-3 py-2">
-            <summary className="cursor-pointer select-none text-[10px] font-medium tracking-wider text-ink-faint">
+            <summary className="cursor-pointer select-none rounded-md text-[10px] font-medium tracking-wider text-ink-faint focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-400">
               错误详情（已写入本地日志）
             </summary>
             <pre className="select-text mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-ink-soft">
