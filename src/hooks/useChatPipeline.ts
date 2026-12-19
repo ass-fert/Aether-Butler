@@ -614,8 +614,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         }
         return bridge.focus.cancel()
       },
-      addLocalReminder: (input) => useAppStore.getState().addLocalReminder(input),
-      removeLocalReminder: (id) => useAppStore.getState().removeLocalReminder(id),
+      now: () => Date.now(),
       setSilentMode: (silent) => {
         useAppStore.getState().setSilentMode(silent)
       },

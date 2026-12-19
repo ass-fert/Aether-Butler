@@ -24,6 +24,7 @@ function createEnv(
 ): LocalCommandEnvironment {
   return {
     dbOperation,
+    now: () => NOW.getTime(),
     focusStart: async (minutes: number): Promise<FocusStartResult> => ({
       ok: true,
       startedAt: NOW.getTime(),
@@ -31,14 +32,6 @@ function createEnv(
       minutes,
     }),
     focusCancel: async (): Promise<FocusCancelResult> => ({ ok: true, cancelled: true }),
-    addLocalReminder: (input) => ({
-      id: 'rem-1',
-      title: input.title,
-      dueAt: input.dueAt,
-      createdAt: NOW.getTime(),
-      ...(input.source === undefined ? {} : { source: input.source }),
-    }),
-    removeLocalReminder: () => true,
     setSilentMode: () => undefined,
     isSilentMode: () => false,
     ...overrides,
@@ -344,48 +337,63 @@ describe('LocalCommandExecutor：查询', () => {
 })
 
 describe('LocalCommandExecutor：提醒', () => {
-  it('提醒写入本地 store 并明确标注 Batch C 才接入通知；撤销幂等', async () => {
-    const addLocalReminder = vi.fn(
-      (input: { title: string; dueAt: number }) => ({
-        id: 'rem-local-1',
-        title: input.title,
-        dueAt: input.dueAt,
-        createdAt: NOW.getTime(),
-      }),
+  it('提醒写入 DB add_reminder；真实回执文字；撤销走 delete_reminder 且幂等', async () => {
+    const dbOperation = vi.fn(
+      async (action: DbAction, _payload: unknown): Promise<IpcResult> => {
+        if (action === 'add_reminder') {
+          return { ok: true, data: { id: 'generated' } }
+        }
+        if (action === 'delete_reminder') {
+          return { ok: true, data: { changed: true } }
+        }
+        return { ok: false, error: 'unexpected action' }
+      },
     )
-    const removeLocalReminder = vi.fn(() => true)
-    const env = createEnv(
-      vi.fn(async (): Promise<IpcResult> => ({ ok: false, error: 'unexpected' })),
-      { addLocalReminder, removeLocalReminder },
-    )
+    const env = createEnv(dbOperation)
 
     const result = await executeLocalCommand(command('10 分钟后提醒我喝水'), env)
 
     expect(result.ok).toBe(true)
     expect(result.receipt.kind).toBe('create_reminder')
-    expect(result.receipt.summary).toContain('已记录；到点通知将在 Batch C 接入')
+    expect(result.receipt.summary).toContain('已设置提醒')
+    expect(result.receipt.summary).not.toContain('Batch C')
     expect(result.receipt.summary).toContain('喝水')
+    expect(result.receipt.detailLines).toEqual(['到点后会发送系统通知。'])
     expect(result.receipt.undoable).toBe(true)
     expect(result.confirmation).toBe('小春记下了。')
-    expect(addLocalReminder).toHaveBeenCalledWith({
+
+    const addCall = dbOperation.mock.calls.find((call) => call[0] === 'add_reminder')
+    expect(addCall).toBeDefined()
+    const addPayload = addCall?.[1] as
+      | { id: string; title: string; dueAt: number; source?: string }
+      | undefined
+    expect(addPayload).toMatchObject({
       title: '喝水',
       dueAt: NOW.getTime() + 10 * 60_000,
       source: 'text',
     })
+    expect(addPayload?.id).toMatch(/^reminder-/)
+    const reminderId = addPayload?.id ?? ''
 
     await expect(result.undo?.()).resolves.toEqual({ ok: true, message: '已撤销提醒' })
     await expect(result.undo?.()).resolves.toEqual({ ok: true, message: '已撤销提醒' })
-    expect(removeLocalReminder).toHaveBeenCalledWith('rem-local-1')
-    expect(removeLocalReminder).toHaveBeenCalledTimes(2)
+    expect(
+      dbOperation.mock.calls.filter((call) => call[0] === 'delete_reminder'),
+    ).toEqual([
+      ['delete_reminder', { id: reminderId }],
+      ['delete_reminder', { id: reminderId }],
+    ])
   })
 
   it('提醒参数不完整时出确认回执，不写入、无确认句', async () => {
-    const addLocalReminder = vi.fn()
-    const speak = vi.fn()
-    const env = createEnv(
-      vi.fn(async (): Promise<IpcResult> => ({ ok: false, error: 'unexpected' })),
-      { addLocalReminder, speak },
+    const dbOperation = vi.fn(
+      async (_action: DbAction, _payload: unknown): Promise<IpcResult> => ({
+        ok: false,
+        error: 'unexpected action',
+      }),
     )
+    const speak = vi.fn()
+    const env = createEnv(dbOperation, { speak })
 
     const result = await executeLocalCommand(command('提醒我喝水'), env, {
       voiceInput: true,
@@ -397,7 +405,7 @@ describe('LocalCommandExecutor：提醒', () => {
     expect(result.receipt.undoable).toBe(false)
     expect(result.undo).toBeUndefined()
     expect(result.confirmation).toBeUndefined()
-    expect(addLocalReminder).not.toHaveBeenCalled()
+    expect(dbOperation).not.toHaveBeenCalled()
     expect(speak).toHaveBeenCalledWith(result.receipt.summary)
   })
 })

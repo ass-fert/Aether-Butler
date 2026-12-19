@@ -8,6 +8,7 @@ import { applyUpdateEvent } from '@/core/updateStatus'
 import { useProactiveHeartbeat } from '@/core/useProactiveHeartbeat'
 import { stopAllLipSync } from '@/core/voiceService'
 import { importLegacyAiKeyIfAny, refreshAiKeyStatus } from '@/core/aiKeyService'
+import { migrateLegacyLocalReminders } from '@/core/localReminderMigration'
 import type { UntrustedSource } from '@/core/untrustedData'
 import { useWeather } from '@/hooks/useWeather'
 import { useAppStore } from '@/store/useAppStore'
@@ -82,6 +83,7 @@ export function useSystemIntegration(
 
   const submitUserInputRef = useRef(submitUserInput)
   submitUserInputRef.current = submitUserInput
+  const legacyReminderMigrationStartedRef = useRef(false)
 
   const handleProactiveMessage = useCallback(
     (text: string, trigger: HeartbeatTrigger): void => {
@@ -184,14 +186,66 @@ export function useSystemIntegration(
     })
   }, [])
 
-  // 提醒调度器启动握手（Batch C）；旧 localReminders 迁移接入后会在迁移结束后调用
+  // 旧 localReminders → DB 一次性迁移；结束后才让主进程提醒调度器开始首次检查
   useEffect(() => {
+    if (legacyReminderMigrationStartedRef.current) {
+      return
+    }
+    legacyReminderMigrationStartedRef.current = true
     const bridge = window.electronAPI
     if (bridge === undefined) {
       return
     }
-    void bridge.reminders.startupReady()
-  }, [])
+    const run = async (): Promise<void> => {
+      try {
+        const legacyReminders = useAppStore.getState().localReminders
+        if (legacyReminders.length > 0) {
+          const status = await bridge.dbStatus()
+          if (!status.ok) {
+            addSystemMessage(
+              `⚠️ 数据库不可用，${String(legacyReminders.length)} 条本地提醒已保留，将在下次启动重试迁移。`,
+            )
+          } else {
+            const result = await migrateLegacyLocalReminders(
+              legacyReminders,
+              (reminder) => {
+                const payload = {
+                  id: reminder.id,
+                  title: reminder.title,
+                  dueAt: reminder.dueAt,
+                  createdAt: reminder.createdAt,
+                  ...(reminder.source === undefined ? {} : { source: reminder.source }),
+                }
+                return bridge.dbOperation('add_reminder', payload)
+              },
+            )
+            if (result.migratedIds.length > 0) {
+              useAppStore.getState().removeLocalReminders(result.migratedIds)
+            }
+            if (result.failedReminders.length > 0) {
+              addSystemMessage(
+                `⚠️ 有 ${String(result.failedReminders.length)} 条本地提醒迁移失败，已保留，将在下次启动重试。`,
+              )
+            }
+          }
+        }
+      } catch (error: unknown) {
+        console.warn(
+          '[reminder] 旧本地提醒迁移异常:',
+          error instanceof Error ? error.name : 'unknown',
+        )
+        const remaining = useAppStore.getState().localReminders.length
+        if (remaining > 0) {
+          addSystemMessage(
+            `⚠️ 旧提醒迁移异常，${String(remaining)} 条已保留，将在下次启动重试。`,
+          )
+        }
+      } finally {
+        void bridge.reminders.startupReady()
+      }
+    }
+    void run()
+  }, [addSystemMessage])
 
   // 休眠/唤醒：先停音频，再改状态；休眠时释放麦克风
   useEffect(() => {

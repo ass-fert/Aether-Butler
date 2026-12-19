@@ -282,7 +282,7 @@ export interface CharacterProfile {
   emptyReplyFallback?: string
 }
 
-/** 本地提醒（Batch B 暂存于 Zustand；Batch C 迁移到 DB） */
+/** 旧版本地提醒（Batch C 起仅供一次性迁移到 DB reminders，legacy） */
 export interface LocalReminder {
   id: string
   title: string
@@ -306,7 +306,7 @@ export interface AppState {
   budgets: BudgetConfig
   /** 攒钱目标列表 */
   savingGoals: SavingGoal[]
-  /** 本地提醒（Batch B）；到点通知在 Batch C 接入 */
+  /** @deprecated Batch C：旧提醒迁移队列，不再写入新提醒 */
   localReminders: LocalReminder[]
   /** 静默模式：运行时状态，不持久化 */
   silentMode: boolean
@@ -341,14 +341,11 @@ export interface AppState {
   updateAi: (payload: Partial<AppState['ai']>) => void
   setAiKeyStatus: (status: AiKeyStatus) => void
   setSilentMode: (silent: boolean) => void
-  /** 新增本地提醒；非法输入或达到上限返回 null */
-  addLocalReminder: (input: {
-    title: string
-    dueAt: number
-    source?: LocalCommandSource
-  }) => LocalReminder | null
-  /** 按 id 删除提醒；幂等：已不存在返回 false */
-  removeLocalReminder: (id: string) => boolean
+  /**
+   * @deprecated Batch C：localReminders 只作为旧 v4 数据迁移队列；
+   * 仅允许迁移完成后按 id 清理，业务代码不再向它写入新提醒。
+   */
+  removeLocalReminders: (ids: readonly string[]) => void
   updateModel: (payload: Partial<AppState['model']>) => void
   updateLayout: (payload: Partial<AppState['layout']>) => void
   updateEnvironment: (payload: Partial<AppState['environment']>) => void
@@ -418,7 +415,8 @@ export const PERSIST_KEY = 'ai-butler-storage'
  * 存储结构版本号：
  * v2 起 layout.particle 取代旧的 layout.particleEffect；
  * v3 起 ai.apiKey 移出 store（旧 Key 暂存后导入主进程 secureStore），角色补兜底句；
- * v4 起新增持久化 localReminders（Batch B 本地提醒；到点通知在 Batch C 接入）。
+ * v4 起新增持久化 localReminders（Batch B 本地提醒）；Batch C 起它只是
+ * 一次性迁移到 DB reminders 的 legacy 队列，不再接收新提醒。
  */
 const PERSIST_VERSION = 4
 
@@ -1179,14 +1177,6 @@ function withActiveCharacterPatch(
   }
 }
 
-function createLocalReminderId(existing: readonly LocalReminder[]): string {
-  let id = `reminder-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-  while (existing.some((reminder) => reminder.id === id)) {
-    id = `reminder-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-  }
-  return id
-}
-
 /** 清洗持久化的本地提醒：逐字段校验、按 id 去重、最多 200 条 */
 export function mergeLocalReminders(persisted: unknown): LocalReminder[] {
   if (!Array.isArray(persisted)) {
@@ -1489,50 +1479,17 @@ export const useAppStore = create<AppState>()(
           updateVersion: version === undefined ? state.updateVersion : version,
         })),
       setCurrentMedia: (media) => set({ currentMedia: media }),
-      addLocalReminder: (input) => {
-        const trimmedTitle =
-          typeof input.title === 'string'
-            ? Array.from(input.title.trim())
-                .slice(0, MAX_LOCAL_REMINDER_TITLE_LENGTH)
-                .join('')
-            : ''
-        const dueAt =
-          typeof input.dueAt === 'number' && Number.isFinite(input.dueAt)
-            ? Math.trunc(input.dueAt)
-            : Number.NaN
-        if (trimmedTitle.length === 0 || !Number.isFinite(dueAt) || dueAt <= 0) {
-          return null
+      removeLocalReminders: (ids) => {
+        if (ids.length === 0) {
+          return
         }
-        let created: LocalReminder | null = null
+        const idSet = new Set(ids)
         set((state) => {
-          if (state.localReminders.length >= MAX_LOCAL_REMINDERS) {
-            return state
-          }
-          const reminder: LocalReminder = {
-            id: createLocalReminderId(state.localReminders),
-            title: trimmedTitle,
-            dueAt,
-            createdAt: Date.now(),
-          }
-          if (isLocalCommandSource(input.source)) {
-            reminder.source = input.source
-          }
-          created = reminder
-          return { localReminders: [...state.localReminders, reminder] }
+          const next = state.localReminders.filter((reminder) => !idSet.has(reminder.id))
+          return next.length === state.localReminders.length
+            ? state
+            : { localReminders: next }
         })
-        return created
-      },
-      removeLocalReminder: (id) => {
-        let removed = false
-        set((state) => {
-          const next = state.localReminders.filter((reminder) => reminder.id !== id)
-          if (next.length === state.localReminders.length) {
-            return state
-          }
-          removed = true
-          return { localReminders: next }
-        })
-        return removed
       },
       updateProactive: (payload) =>
         set((state) => ({

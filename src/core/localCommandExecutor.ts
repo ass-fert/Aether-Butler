@@ -4,13 +4,8 @@ import type {
   FocusStartResult,
   IpcResult,
 } from '../../shared/ipc'
-import type { LocalReminder } from '@/store/useAppStore'
 import { formatMoney } from './money'
-import type {
-  LocalCommand,
-  LocalCommandKind,
-  LocalCommandSource,
-} from './localCommandRouter'
+import type { LocalCommand, LocalCommandKind } from './localCommandRouter'
 
 /**
  * 本地命令执行器（Batch B）。
@@ -30,16 +25,11 @@ export interface ExpenseSideEffectRecord {
 
 export interface LocalCommandEnvironment {
   dbOperation: (action: DbAction, payload: unknown) => Promise<IpcResult>
-  focusStart: (minutes: number) => Promise<FocusStartResult>
-  focusCancel: () => Promise<FocusCancelResult>
-  addLocalReminder: (input: {
-    title: string
-    dueAt: number
-    source?: LocalCommandSource
-  }) => LocalReminder | null
-  removeLocalReminder: (id: string) => boolean
-  setSilentMode: (silent: boolean) => void
-  isSilentMode: () => boolean
+  now: () => number
+  focusStart?: (minutes: number) => Promise<FocusStartResult>
+  focusCancel?: () => Promise<FocusCancelResult>
+  setSilentMode?: (silent: boolean) => void
+  isSilentMode?: () => boolean
   /** 可选：TTS（只用于语音输入且未静默时；由环境实现回声基准/静音门禁） */
   speak?: (text: string) => void
   /** 可选：Live2D/3D 反馈（实现方负责缺失回退 Idle） */
@@ -101,10 +91,16 @@ interface SimpleExpense {
 }
 
 let receiptSequence = 0
+let reminderSequence = 0
 
 function createReceiptId(): string {
   receiptSequence += 1
   return `receipt-${Date.now().toString(36)}-${receiptSequence.toString(36)}`
+}
+
+function createReminderId(): string {
+  reminderSequence += 1
+  return `reminder-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}-${reminderSequence.toString(36)}`
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -285,7 +281,7 @@ function finalize(
   if (options.voiceInput === true && env.speak !== undefined) {
     let silent = true
     try {
-      silent = env.isSilentMode()
+      silent = env.isSilentMode?.() ?? false
     } catch {
       silent = true
     }
@@ -551,29 +547,43 @@ async function handleReminder(
     return confirmationDraft(command)
   }
   const dueAt = command.dueAt
-  let reminder: LocalReminder | null
+  if (dueAt <= env.now()) {
+    return {
+      ok: false,
+      kind: 'confirmation',
+      summary: '提醒时间已经过去，请改用未来的时间。',
+      tone: 'info',
+      undoable: false,
+    }
+  }
+  const reminderId = createReminderId()
+  let result: IpcResult
   try {
-    reminder = env.addLocalReminder({
+    result = await env.dbOperation('add_reminder', {
+      id: reminderId,
       title: command.title,
       dueAt,
-      source: command.source,
+      ...(command.source === undefined ? {} : { source: command.source }),
     })
   } catch {
-    return failure('记录提醒失败，请稍后重试。')
+    return failure('设置提醒失败，请稍后重试。')
   }
-  if (reminder === null) {
-    return failure('记录提醒失败：可能已达到 200 条上限，或输入无效。')
+  if (!result.ok) {
+    return failure(`设置提醒失败：${dbErrorDetail(result)}`)
   }
   return {
     ok: true,
     kind: 'create_reminder',
-    summary: `已记录；到点通知将在 Batch C 接入（${command.title}，${formatDateTime(dueAt)}）`,
-    detailLines: [`提醒时间：${formatDateTime(dueAt)}`],
+    summary: `已设置提醒：${command.title}（${formatDateTime(dueAt)}）`,
+    detailLines: ['到点后会发送系统通知。'],
     tone: 'success',
     undoable: true,
     undo: async (): Promise<CommandUndoResult> => {
       try {
-        env.removeLocalReminder(reminder.id)
+        const deleted = await env.dbOperation('delete_reminder', { id: reminderId })
+        if (!deleted.ok) {
+          return { ok: false, message: `撤销失败：${dbErrorDetail(deleted)}` }
+        }
         return { ok: true, message: '已撤销提醒' }
       } catch {
         return { ok: false, message: '撤销提醒失败，请稍后重试。' }
@@ -589,9 +599,13 @@ async function handleStartFocus(
   if (command.minutes === null) {
     return confirmationDraft(command)
   }
+  const focusStart = env.focusStart
+  if (focusStart === undefined) {
+    return failure('当前环境不支持专注计时。')
+  }
   let result: FocusStartResult
   try {
-    result = await env.focusStart(command.minutes)
+    result = await focusStart(command.minutes)
   } catch {
     return failure('开始专注失败，请稍后重试。')
   }
@@ -609,8 +623,12 @@ async function handleStartFocus(
     tone: 'success',
     undoable: true,
     undo: async (): Promise<CommandUndoResult> => {
+      const focusCancel = env.focusCancel
+      if (focusCancel === undefined) {
+        return { ok: false, message: '当前环境不支持取消专注。' }
+      }
       try {
-        const cancelled = await env.focusCancel()
+        const cancelled = await focusCancel()
         if (!cancelled.ok) {
           return { ok: false, message: '取消专注失败，请稍后重试。' }
         }
@@ -626,8 +644,12 @@ async function handleStartFocus(
 }
 
 function handleSetSilent(env: LocalCommandEnvironment, silent: boolean): ReceiptDraft {
+  const setSilentMode = env.setSilentMode
+  if (setSilentMode === undefined) {
+    return failure('当前环境不支持静默模式。')
+  }
   try {
-    env.setSilentMode(silent)
+    setSilentMode(silent)
   } catch {
     return failure(silent ? '进入静默模式失败，请稍后重试。' : '解除静默模式失败，请稍后重试。')
   }
@@ -641,7 +663,7 @@ function handleSetSilent(env: LocalCommandEnvironment, silent: boolean): Receipt
     undoable: true,
     undo: async (): Promise<CommandUndoResult> => {
       try {
-        env.setSilentMode(!silent)
+        setSilentMode(!silent)
         return { ok: true, message: silent ? '已解除静默' : '已重新进入静默' }
       } catch {
         return { ok: false, message: '撤销静默状态失败，请稍后重试。' }

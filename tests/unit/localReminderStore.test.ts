@@ -1,58 +1,35 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_LOCAL_REMINDERS, useAppStore } from '@/store/useAppStore'
+import { useAppStore, type LocalReminder } from '@/store/useAppStore'
 
-describe('本地提醒 / 静默 store actions', () => {
-  it('add/remove：清洗输入、来源校验、删除幂等', () => {
-    useAppStore.setState({ localReminders: [] })
+const legacyReminders: LocalReminder[] = [
+  { id: 'legacy-1', title: '喝水', dueAt: 1_700_000_060_000, createdAt: 1_700_000_000_000 },
+  { id: 'legacy-2', title: '交报表', dueAt: 1_700_000_120_000, createdAt: 1_700_000_001_000 },
+]
 
-    const added = useAppStore.getState().addLocalReminder({
-      title: '  喝水  ',
-      dueAt: 123_456,
-      source: 'voice',
-    })
-    expect(added).not.toBeNull()
-    expect(added).toMatchObject({
-      title: '喝水',
-      dueAt: 123_456,
-      source: 'voice',
-    })
-    const id = added?.id ?? ''
-    expect(id.length).toBeGreaterThan(0)
-    expect(useAppStore.getState().localReminders).toHaveLength(1)
+describe('legacy localReminders 迁移清理', () => {
+  it('removeLocalReminders 只移除成功迁移的 id，未命中时状态不变', () => {
+    useAppStore.setState({ localReminders: [...legacyReminders] })
 
-    expect(useAppStore.getState().removeLocalReminder(id)).toBe(true)
-    expect(useAppStore.getState().removeLocalReminder(id)).toBe(false)
-    expect(
-      useAppStore.getState().addLocalReminder({ title: '   ', dueAt: 1 }),
-    ).toBeNull()
-    expect(
-      useAppStore.getState().addLocalReminder({ title: '无效时间', dueAt: 0 }),
-    ).toBeNull()
+    useAppStore.getState().removeLocalReminders(['legacy-1', 'not-exist'])
+    expect(useAppStore.getState().localReminders).toEqual([legacyReminders[1]])
+
+    const before = useAppStore.getState().localReminders
+    useAppStore.getState().removeLocalReminders([])
+    expect(useAppStore.getState().localReminders).toBe(before)
+
+    useAppStore.getState().removeLocalReminders(['legacy-2'])
+    expect(useAppStore.getState().localReminders).toEqual([])
   })
 
-  it('达到上限 200 条后拒绝新增', () => {
+  it('reset 会清除旧提醒队列与静默状态', () => {
     useAppStore.setState({
-      localReminders: Array.from({ length: MAX_LOCAL_REMINDERS }, (_, index) => ({
-        id: `seed-${String(index)}`,
-        title: `提醒 ${String(index)}`,
-        dueAt: index + 1,
-        createdAt: index + 1,
-      })),
+      localReminders: [...legacyReminders],
+      silentMode: true,
     })
-
-    expect(
-      useAppStore.getState().addLocalReminder({ title: '额外提醒', dueAt: 999_999 }),
-    ).toBeNull()
-    expect(useAppStore.getState().localReminders).toHaveLength(MAX_LOCAL_REMINDERS)
-  })
-
-  it('silentMode 是运行时状态；reset 会清除提醒与静默', () => {
-    useAppStore.getState().setSilentMode(true)
-    expect(useAppStore.getState().silentMode).toBe(true)
 
     useAppStore.getState().reset()
 
-    expect(useAppStore.getState().silentMode).toBe(false)
     expect(useAppStore.getState().localReminders).toEqual([])
+    expect(useAppStore.getState().silentMode).toBe(false)
   })
 })
