@@ -272,7 +272,7 @@ function TaskCardComponent({
             {task.title}
           </p>
           <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-muted">
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
               <Flag
                 className={`h-3 w-3 shrink-0 ${priorityTone(task.priority)}`}
                 strokeWidth={2}
@@ -283,25 +283,25 @@ function TaskCardComponent({
                 {TASK_PRIORITY_LABELS[task.priority]}
               </span>
             </span>
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
               <span>{typeLabel}</span>
               <span aria-hidden>·</span>
               <span>{completed ? '已完成' : '待完成'}</span>
             </span>
             {task.dueAt !== null ? (
-              <span className="inline-flex items-center gap-1">
+              <span className="inline-flex items-center gap-1 whitespace-nowrap">
                 <Clock className="h-3 w-3 shrink-0" strokeWidth={2} aria-hidden />
                 <span>截止</span>
                 <span>{formatLocalDateTime(task.dueAt)}</span>
               </span>
             ) : null}
             {startTimeText.length > 0 ? (
-              <span className="inline-flex items-center gap-1">
+              <span className="inline-flex items-center gap-1 whitespace-nowrap">
                 <span>开始</span>
                 <span>{startTimeText}</span>
               </span>
             ) : null}
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
               <span>来源：</span>
               <span>{getRecordSourceLabel(task.source)}</span>
             </span>

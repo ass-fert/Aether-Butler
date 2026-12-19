@@ -74,13 +74,13 @@ function EventRow({
           {item.title}
         </p>
         <p className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-muted">
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
             <span>优先级：</span>
             <span className="font-medium text-main">
               {TASK_PRIORITY_LABELS[item.priority]}
             </span>
           </span>
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex items-center gap-1 whitespace-nowrap">
             <span>来源：</span>
             <span>{getRecordSourceLabel(item.source)}</span>
           </span>

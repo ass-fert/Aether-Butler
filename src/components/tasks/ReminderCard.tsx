@@ -65,19 +65,19 @@ function ReminderCardComponent({
             {reminder.title}
           </p>
           <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-muted">
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
               <Clock className="h-3 w-3 shrink-0" strokeWidth={2} aria-hidden />
               <span>{formatLocalDateTime(reminder.dueAt)}</span>
             </span>
             <span className={`font-medium ${statusTone(reminder.statusKind)}`}>
               {reminder.statusLabel}
             </span>
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
               <Repeat className="h-3 w-3 shrink-0" strokeWidth={2} aria-hidden />
               <span>重复：</span>
               <span>{reminder.repeatLabel}</span>
             </span>
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
               <span>来源：</span>
               <span>{getRecordSourceLabel(reminder.source)}</span>
             </span>

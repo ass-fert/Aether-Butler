@@ -451,7 +451,7 @@ export default function TodayPanel({
   const latestExpense = data.latestExpense
 
   return (
-    <div className="shrink-0 border-b border-border px-6 py-2.5">
+    <div className="today-panel-container shrink-0 border-b border-border px-6 py-2.5">
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -490,7 +490,7 @@ export default function TodayPanel({
       </div>
 
       {expanded ? (
-        <div className="mt-2.5 space-y-2.5">
+        <div className="settings-scroll mt-2.5 max-h-[52vh] space-y-2.5 overflow-y-auto pr-1">
           {error !== null ? (
             <div className="flex items-center gap-2 rounded-ui-md border border-rose-200/80 bg-rose-50/80 px-3 py-2 text-caption text-danger">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
@@ -526,7 +526,7 @@ export default function TodayPanel({
             </div>
           ) : null}
 
-          <div className="grid min-w-0 grid-cols-1 gap-2.5 max-[900px]:grid-cols-1 min-[900px]:grid-cols-2">
+          <div className="today-panel-grid min-w-0">
             <section
               aria-label="今日支出"
               className="min-w-0 rounded-ui-lg border border-border bg-surface-muted p-3"

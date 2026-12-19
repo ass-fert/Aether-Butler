@@ -206,3 +206,30 @@
     scroll-behavior: auto !important;
   }
 }
+
+/*
+ * 今日面板的 2×2 卡片：右侧对话栏默认只有窗口宽度的 30%，
+ * 用容器查询在窄栏内退回单列，避免 1200/1280 窗口下卡片被挤成竖排文字。
+ * 仍保留 <900px 视口的单列兜底；1920 宽度且 70:30 分栏时卡片区为两列。
+ */
+.today-panel-container {
+  container-type: inline-size;
+}
+
+.today-panel-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.625rem;
+}
+
+@media (max-width: 899px) {
+  .today-panel-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 480px) {
+  .today-panel-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

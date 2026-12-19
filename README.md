@@ -305,6 +305,78 @@ left-bottom overlay queue and the global Toast queue.
   read-only renderer value derived from the active streaming assistant row; it is not the
   “last assistant message”.
 
+## 🧭 Batch H: 设计系统、卡片化与设置表单统一 · Known limitations
+
+Batch H introduces the shared UI token layer, migrated settings/form controls, light
+finance cards, and task/reminder/schedule cards. It does **not** change the DB schema,
+`PERSIST_VERSION`, Batch A–G core logic, the AI action enum/JSON protocol, the quit
+controller/timeouts, or diagnostic-package redaction rules.
+
+- **Design tokens and primitives** live in `src/index.css`, `tailwind.config.js`, and
+  `src/components/ui/`. The App writes the selected theme color to
+  `document.documentElement` (`--ui-accent`) so portals receive the same accent. Button,
+  IconButton, Input/Textarea/Select, Switch, Slider, Tooltip, Modal and Skeleton use the
+  shared tokens. Token aliases do not replace existing Tailwind utilities; legacy
+  `rounded-*`, `shadow-*`, and `text-*` classes keep working.
+- **Settings** are migrated in two tiers: the controls of AiEngine / Visual /
+  CharacterModel / Voice / Environment / Proactivity / Desktop / Health / About first,
+  then SettingsPanel, SettingsUi, Services, Reminders, LanRemote and Plugin. The settings
+  drawer traps and restores focus (search input receives initial focus). The “恢复默认
+  设置” confirmation remains an `alertdialog` with `closeOnBackdrop={false}` at `z-[70]`
+  and keeps the original “flush debounce → clear key → clear localStorage → reset →
+  relaunch” sequence. Search retains its 300 ms debounce and uses the effective query for
+  “no results” copy.
+- **Finance** uses light frosted-glass tokens throughout. The two tabs (`收支图表` /
+  `攒钱目标`) and the 7-day trend are unchanged; the KPI cards, budget progress,
+  category donut, trend chart and savings goals keep their existing thresholds
+  (70%/90%, `remaining < 0`, category `total > limit` with `limit > 0`) and existing
+  +50/+100, delete and achieved-badge behavior. Recent records load up to 50 via the new
+  read-only `list_recent_expenses` action (required positive integer `limit`, clamped to
+  50, ordered `date DESC, id DESC`; expenses are hard-deleted and have no `deleted_at`),
+  show the latest 5, and expand in-card to all 50.
+- **Tasks and reminders** use the new `list_tasks` and `update_task` actions.
+  `list_tasks` accepts optional `status`, `type`, `since`, `until` and `limit (default
+  200, clamped to 200)`; it filters `deleted_at IS NULL`, uses effective time
+  (`due_at` first, otherwise `startTime`: pure `HH:mm` = today, full local date/datetime),
+  inclusive ranges, and sorts by effective time then id. `update_task` accepts only
+  `id/title/priority/dueAt/startTime`, requires at least one mutable field, updates only
+  those fields, never revives a soft-deleted row, and is idempotent (`changed:false` when
+  values are unchanged). Task “推迟截止” updates `due_at` with 10 分钟 / 1 小时 / 明天
+  9:00; reminders keep `snooze_reminder`. TodayPanel’s summary `pendingTaskCount`/`nextTask`
+  keep the Batch F meaning; the expanded 2×2 cards show finance, todo (type `todo`, max 3),
+  reminders (upcoming, max 2) and quick actions. A full-width 近期日程 card appears only
+  when at least one non-deleted `event` exists; it shows pending events grouped into
+  今天 / 明天 / 本周剩余 / 以后, hiding all past dates except today, and shows
+  “没有即将到来的日程” when that pending view is empty. The 2×2 grid uses a container
+  query for the right-hand pane (one column below a 480 px container width, so the
+  default 70:30 window stays readable) and the expanded card area scrolls inside a
+  `52vh` cap so the chat composer remains visible.
+- **Schedule and reminder lists** use shared filter logic: `TaskListModal` defaults to
+  pending with 待办 / 已完成 / 全部 and 20 items per page; `ReminderListModal` defaults to
+  non-deleted, unnotified, `dueAt >= now` with 待处理 / 已通知 / 全部 and 20 per page.
+  Event lists/timelines are read-only (no event creation/editing UI). The settings 提醒
+  page reuses the task filter components for 待办 / 日程 while preserving the existing
+  all-reminder list and empty-state guidance.
+- **Accessibility and motion**: Modal/QuickInput use portals, focus traps (QuickInput
+  explicitly opts out and keeps its blur/Esc behavior at `z-[80]`), Esc/backdrop handling
+  and focus restoration. Focus-visible fallbacks cover remaining native controls. The
+  `useReducedMotion` hook subscribes to `prefers-reduced-motion` and cleans up; particles
+  are unmounted, confetti bursts are ignored, chat auto-scroll switches to `auto`,
+  message rows skip fades, and settings transitions become instant. A CSS fallback
+  disables non-essential animation/transition/scroll behavior while preserving final
+  states.
+- **Tests**: `jsdom` and `@testing-library/react` are devDependencies used only by
+  `.test.tsx` files; existing `.test.ts` files remain on the Node environment. `tests/setup.ts`
+  installs cleanup and `matchMedia`/`ResizeObserver` stubs. The suite now includes UI
+  primitive/a11y tests, finance aggregation tests, task-card/TodayPanel tests, DB action
+  validation/idempotency tests, reduced-motion tests and a QuickInput modal regression
+  test. `npm run typecheck`, `npm test` and `npm run build` pass.
+- **Known limits**: no dark theme (v1.1), no full calendar/event editor, no repeat-rule
+  editor, no global Toast for task/finance errors (errors stay inline), task lists are
+  capped at 200 per fetch with client-side pagination, recent expenses are capped at 50,
+  and the app’s minimum 960 px window means the `<900 px` single-column breakpoint is
+  verified with viewport emulation rather than the normal window minimum.
+
 ## 🗺️ Roadmap
 
 - [ ] **CI hardening** — the basic `typecheck + build` job is in place (`.github/workflows/ci.yml`); next: cache the Electron download, add an `npm run pack` smoke test, and publish the unpacked app as an artifact.

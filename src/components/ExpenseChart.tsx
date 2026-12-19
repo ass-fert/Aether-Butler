@@ -212,6 +212,7 @@ export default function ExpenseChart({ open, onClose }: ExpenseChartProps): Reac
   const [goalHint, setGoalHint] = useState<string>('')
 
   const lastRefreshedAtRef = useRef<number | null>(null)
+  const headingRef = useRef<HTMLHeadingElement | null>(null)
 
   // 每次打开、AI 触发 show_expenses、手动重试都重新取数
   useEffect(() => {
@@ -437,6 +438,7 @@ export default function ExpenseChart({ open, onClose }: ExpenseChartProps): Reac
       open={open}
       onClose={onClose}
       ariaLabelledBy="expense-chart-title"
+      initialFocusRef={headingRef}
       panelClassName="relative max-h-[94vh] w-full max-w-[min(980px,94vw)] overflow-y-auto rounded-ui-xl border border-border bg-surface-strong p-4 text-main shadow-modal backdrop-blur-strong sm:p-6"
     >
       <header className="mb-4 flex items-start justify-between gap-4">
@@ -450,6 +452,8 @@ export default function ExpenseChart({ open, onClose }: ExpenseChartProps): Reac
             </span>
             <h2
               id="expense-chart-title"
+              ref={headingRef}
+              tabIndex={-1}
               className="text-title font-semibold tracking-wide text-main"
             >
               财务控制中心

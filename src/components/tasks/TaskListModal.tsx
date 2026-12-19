@@ -29,6 +29,7 @@ export default function TaskListModal({
   onChanged,
 }: TaskListModalProps): ReactElement {
   const headingId = useId()
+  const headingRef = useRef<HTMLHeadingElement | null>(null)
   const [tasks, setTasks] = useState<TaskRecord[]>([])
   const [segment, setSegment] = useState<TaskSegment>('pending')
   const [page, setPage] = useState<number>(1)
@@ -169,11 +170,17 @@ export default function TaskListModal({
         onClose={onClose}
         role="dialog"
         ariaLabelledBy={headingId}
+        initialFocusRef={headingRef}
       >
         <div className="space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <h2 id={headingId} className="text-title font-semibold tracking-wide text-main">
+              <h2
+                id={headingId}
+                ref={headingRef}
+                tabIndex={-1}
+                className="text-title font-semibold tracking-wide text-main"
+              >
                 {title}
               </h2>
               <p className="mt-0.5 text-caption leading-relaxed text-muted">
