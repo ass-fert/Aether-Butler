@@ -11,6 +11,10 @@ import {
 } from 'react'
 import type { ComponentType, LazyExoticComponent, ReactElement } from 'react'
 import ErrorBoundary from '@/components/ErrorBoundary'
+import {
+  DEFAULT_SETTINGS_DEBOUNCE_MS,
+  useDebouncedValue,
+} from '@/hooks/useDebouncedValue'
 import { useAppStore } from '@/store/useAppStore'
 import { SETTINGS_CATEGORIES, SETTINGS_GROUPS } from './settings/settingsNav'
 import type { SettingsTabId } from './settings/settingsNav'
@@ -19,6 +23,7 @@ import {
   countMatchedFields,
   filterVisibleTabs,
   normalizeSearchQuery,
+  resolveEffectiveSearchQuery,
   suggestedSearchTerms,
 } from './settings/settingsSearch'
 import { SettingsSearchProvider } from './settings/SettingsSearchContext'
@@ -109,7 +114,9 @@ export default function SettingsPanel({
     setQuery('')
   }, [])
 
-  const normalizedQuery = normalizeSearchQuery(query)
+  const debouncedQuery = useDebouncedValue(query, DEFAULT_SETTINGS_DEBOUNCE_MS)
+  const effectiveQuery = resolveEffectiveSearchQuery(query, debouncedQuery)
+  const normalizedQuery = normalizeSearchQuery(effectiveQuery)
   const hasSearch = normalizedQuery.length > 0
   const visibleTabIds = useMemo(() => filterVisibleTabs(normalizedQuery), [normalizedQuery])
   const matchedFieldIds = useMemo(
@@ -465,7 +472,7 @@ export default function SettingsPanel({
                             <Search className="h-5 w-5" strokeWidth={1.9} />
                           </span>
                           <p className="mt-3 text-sm font-semibold text-ink">
-                            没有找到「{query.trim()}」相关的设置
+                            没有找到「{effectiveQuery.trim()}」相关的设置
                           </p>
                           <p className="mt-1 text-[10px] leading-relaxed text-ink-faint">
                             搜索会同时匹配分类名、字段名与常见别名。
