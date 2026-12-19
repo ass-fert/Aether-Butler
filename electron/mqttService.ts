@@ -111,6 +111,15 @@ export function getMaskedConfig(): MqttConfig {
 }
 
 /**
+ * 仅供主进程诊断包脱敏读取真实密码；不经 IPC、不写日志。
+ * 当前没有已加载配置时返回 null。
+ */
+export function getMqttPasswordForRedaction(): string | null {
+  const password = currentConfig?.password ?? ''
+  return password.length > 0 ? password : null
+}
+
+/**
  * 合并渲染进程提交的配置：
  * - password 为 '***' 或空串 → 沿用已保存的密码（前端不可能知道真密码）
  * - 其余字段以新提交的为准

@@ -130,6 +130,15 @@ export function getMaskedSmtpConfig(): SmtpConfig {
 }
 
 /**
+ * 仅供主进程诊断包脱敏读取真实密码；不经 IPC、不写日志。
+ * 当前没有已加载配置时返回 null。
+ */
+export function getSmtpPasswordForRedaction(): string | null {
+  const pass = currentConfig?.pass ?? ''
+  return pass.length > 0 ? pass : null
+}
+
+/**
  * 合并渲染进程提交的配置：pass 为 '***' 或空串时沿用已保存的密码。
  * 密码清空目前不支持 —— 需要显式提供一个「清除凭据」的独立动作。
  */

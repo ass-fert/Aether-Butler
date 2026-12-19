@@ -833,6 +833,25 @@ export function getPluginRuntimeState(): PluginRuntimeState {
 }
 
 /**
+ * 仅供诊断包脱敏：返回已加载插件的文件名，绝不通过 IPC 暴露这份列表。
+ * 诊断包只输出插件数量；日志里的插件文件名会在导出时被替换为 [REDACTED]。
+ */
+export function getPluginFileNamesForRedaction(): string[] {
+  const names = new Set<string>()
+  for (const plugin of loadedPlugins) {
+    const infoFile = plugin.info.file.trim()
+    if (infoFile.length > 0) {
+      names.add(infoFile)
+    }
+    const basename = path.basename(plugin.filePath)
+    if (basename.length > 0) {
+      names.add(basename)
+    }
+  }
+  return [...names]
+}
+
+/**
  * 退出清理：阻塞新加载，清理定时器与 hook，并等待在途加载结束。
  * 可重复调用。
  */

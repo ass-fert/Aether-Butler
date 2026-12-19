@@ -362,3 +362,18 @@ export function disposeVoiceRuntime(): void {
 export function isVoiceRuntimeActive(): boolean {
   return runtime !== null
 }
+
+/** 只读：Sherpa 后端插件是否已登记（健康中心与原生模块诊断使用）。 */
+export function isSherpaPluginRegistered(): boolean {
+  return sherpaRegistered
+}
+
+/** 只读：健康中心体检当前离线语音模型，不初始化/不重新加载 SDK。 */
+export function inspectVoiceModelForHealth(modelId: string): VoiceModelInspection {
+  return inspectModel(modelId)
+}
+
+/** 只读：诊断包的路径占位符需要 voiceModelsDir / sdkModelsDir 等根目录。 */
+export function getVoiceRuntimePathsSnapshot(): VoiceRuntimePaths {
+  return runtimePaths()
+}

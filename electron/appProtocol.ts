@@ -25,6 +25,8 @@ import { Readable } from 'node:stream'
 
 export const APP_SCHEME = 'app'
 export const APP_ORIGIN = 'app://local'
+/** 允许用户从 userData 根目录覆盖的 Cubism Core 文件名 */
+export const CUBISM_CORE_FILE_NAME = 'live2dcubismcore.min.js'
 
 /** 需要明确 content-type 的类型；缺失时按二进制流返回也能工作 */
 const MIME_TYPES: Record<string, string> = {
@@ -71,7 +73,7 @@ export interface AppProtocolOptions {
  * 加这个白名单而不是对所有根文件做双根查找，是为了不把「用户目录」变成
  * 任意代码的注入点：能被覆盖的只有明确列出来的文件名。
  */
-const USER_ROOT_OVERRIDES = new Set(['live2dcubismcore.min.js'])
+const USER_ROOT_OVERRIDES = new Set([CUBISM_CORE_FILE_NAME])
 
 /**
  * 必须在 app ready 之前调用。
@@ -106,6 +108,20 @@ function resolveInside(root: string, relativePath: string): string | null {
     return null
   }
   return candidate
+}
+
+/**
+ * 只读：把白名单里的根级覆盖文件解析成 userData 下的绝对路径。
+ * 供协议处理器与 Batch E 的只读健康检查共用，避免两边对白名单各写一份。
+ */
+export function getUserRootOverridePath(
+  userDataRoot: string,
+  relativePath: string,
+): string | null {
+  if (!USER_ROOT_OVERRIDES.has(relativePath)) {
+    return null
+  }
+  return resolveInside(userDataRoot, relativePath)
 }
 
 /** 读文件并包装成 Response；文件不存在返回 null（不是错误） */
@@ -254,13 +270,11 @@ export function registerAppProtocol(options: AppProtocolOptions): void {
        * 打包版不随包分发 Cubism Core（专有许可），用户把它放进 <userData> 根目录即可生效，
        * 不必重新打包，也不必去动 app.asar 内部。
        */
-      if (USER_ROOT_OVERRIDES.has(relativePath)) {
-        const overridePath = resolveInside(userDataRoot, relativePath)
-        if (overridePath !== null) {
-          const overrideResponse = await readAsResponse(overridePath)
-          if (overrideResponse !== null) {
-            return overrideResponse
-          }
+      const overridePath = getUserRootOverridePath(userDataRoot, relativePath)
+      if (overridePath !== null) {
+        const overrideResponse = await readAsResponse(overridePath)
+        if (overrideResponse !== null) {
+          return overrideResponse
         }
       }
 

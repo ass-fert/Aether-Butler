@@ -52,7 +52,7 @@ export function getUserModelsRoot(): string {
  * 内置模型可能在三个位置：开发期的 public/models、构建后的 dist/models、
  * 以及 __dirname 相对路径。只返回真实存在的目录，避免每次扫描都做无用功。
  */
-function getBundledModelRoots(): string[] {
+export function getBundledModelRoots(): string[] {
   const appPath = app.getAppPath()
   const candidates = [
     path.join(appPath, 'public', 'models'),
@@ -165,6 +165,66 @@ function resolveModelFile(rawPath: string): string | null {
     }
   }
   return null
+}
+
+export type ModelPathCheckState = 'ready' | 'missing' | 'unreadable' | 'remote' | 'error'
+
+export interface ModelPathCheck {
+  state: ModelPathCheckState
+  /** 可展示的本地路径（不返回 http(s) URL；app:// 形式会被还原成 URL pathname） */
+  path: string
+}
+
+function displayModelPath(rawPath: string): string {
+  if (!rawPath.startsWith('app://')) {
+    return rawPath
+  }
+  try {
+    return decodeURIComponent(new URL(rawPath).pathname)
+  } catch {
+    return rawPath
+  }
+}
+
+/**
+ * 只读：检查当前配置的 Live2D 模型入口是否存在且可读。
+ * 远端 http(s) 模型不在离线检查范围内，返回 remote；不主动联网。
+ */
+export async function inspectModelPath(rawPath: string): Promise<ModelPathCheck> {
+  const trimmed = rawPath.trim()
+  if (trimmed.length === 0) {
+    return { state: 'missing', path: '' }
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return { state: 'remote', path: '' }
+  }
+  if (trimmed.length > MAX_MODEL_PATH_LENGTH) {
+    return { state: 'missing', path: displayModelPath(trimmed) }
+  }
+
+  let resolved: string | null
+  try {
+    resolved = resolveModelFile(trimmed)
+  } catch {
+    return { state: 'error', path: displayModelPath(trimmed) }
+  }
+  if (resolved === null) {
+    return { state: 'missing', path: displayModelPath(trimmed) }
+  }
+
+  try {
+    await readFile(resolved)
+    return { state: 'ready', path: resolved }
+  } catch (error: unknown) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : ''
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { state: 'missing', path: displayModelPath(trimmed) }
+    }
+    return { state: 'unreadable', path: displayModelPath(resolved) }
+  }
 }
 
 /** 展示名优先取导入时写入的 model.meta.json，其次用去掉扩展名的文件名 */

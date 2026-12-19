@@ -31,6 +31,11 @@ const DB_FILE_NAME = 'butler.db'
 type SqliteDatabase = Database.Database
 
 let db: SqliteDatabase | null = null
+/**
+ * Batch E：better-sqlite3 原生模块是否成功构造过至少一个 Database。
+ * 只在现有初始化路径里记录，不重新加载模块；迁移失败时仍为 true。
+ */
+let sqliteNativeAvailable = false
 
 /** 数据库运行状态：迁移/打开失败时保持不可用，但不阻塞应用其它功能 */
 let databaseStatus: DbStatus = {
@@ -249,6 +254,72 @@ export function isDatabaseOpen(): boolean {
   return db !== null
 }
 
+/** 只读：健康中心用于判断 better-sqlite3 原生模块是否可用。 */
+export function isBetterSqlite3Available(): boolean {
+  return sqliteNativeAvailable
+}
+
+export interface DatabaseDiagnostics {
+  /** 当前是否持有数据库连接（内部使用；诊断包 JSON 不导出该字段） */
+  open: boolean
+  userVersion: number
+  degraded: boolean
+  counts: {
+    expenses: number
+    tasks: number
+    reminders: number
+  } | null
+}
+
+/**
+ * 只读诊断计数：PRAGMA user_version + expenses/tasks/reminders 的 COUNT(*)。
+ * 不读取任何标题、备注或内容；查询失败时 counts=null 并标记降级。
+ */
+export function getDatabaseDiagnostics(): DatabaseDiagnostics {
+  const status = getDatabaseStatus()
+  if (db === null) {
+    return {
+      open: false,
+      userVersion: status.schemaVersion,
+      degraded: !status.ok,
+      counts: null,
+    }
+  }
+
+  try {
+    const rawVersion = db.pragma('user_version', { simple: true })
+    const userVersion =
+      typeof rawVersion === 'number' && Number.isFinite(rawVersion)
+        ? Math.trunc(rawVersion)
+        : status.schemaVersion
+    const countRows = (table: 'expenses' | 'tasks' | 'reminders'): number => {
+      const row = db
+        ?.prepare(`SELECT COUNT(*) AS count FROM ${table}`)
+        .get() as { count?: unknown } | undefined
+      const value = row?.count
+      return typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : 0
+    }
+    return {
+      open: true,
+      userVersion,
+      degraded: !status.ok,
+      counts: {
+        expenses: countRows('expenses'),
+        tasks: countRows('tasks'),
+        reminders: countRows('reminders'),
+      },
+    }
+  } catch (error: unknown) {
+    console.error('[db] 读取诊断计数失败:', toMessage(error))
+    return {
+      open: true,
+      userVersion: status.schemaVersion,
+      degraded: true,
+      counts: null,
+    }
+  }
+}
+
 /** 打开数据库并安全迁移 schema；重复调用安全 */
 export async function initDatabase(): Promise<void> {
   if (db !== null) {
@@ -261,6 +332,7 @@ export async function initDatabase(): Promise<void> {
 
   try {
     opened = new Database(dbPath)
+    sqliteNativeAvailable = true
     // WAL 让读写不互相阻塞；桌面端并发很低，但这点开销换来的稳定性值得
     opened.pragma('journal_mode = WAL')
     opened.pragma('foreign_keys = ON')
