@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Message, MessageError } from '@/components/ChatArea'
-import type { CommandToastState } from '@/components/CommandToast'
 import {
   applyExpenseSideEffects as applySharedExpenseSideEffects,
   applyLocalCommandReaction,
@@ -40,6 +39,7 @@ import {
   setFocusSession,
 } from '@/core/focusState'
 import { dispatchQuickInput } from '@/core/quickInputRoute'
+import { dismissOverlay, pushOverlay } from '@/core/overlayQueue'
 import { isTtsSupported, ttsService } from '@/core/ttsService'
 import { wrapUntrustedData, type UntrustedSource } from '@/core/untrustedData'
 import { useVoiceEngine } from '@/core/useVoiceEngine'
@@ -163,6 +163,14 @@ function isPluginActionType(value: string): value is AIActionType {
 const BARGE_IN_GRACE_MS = 450
 const FINAL_DEDUPE_MS = 1500
 
+function undoErrorOverlayId(receiptId: string): string {
+  return `undo-error:${receiptId}`
+}
+
+function receiptActionErrorOverlayId(receiptId: string, actionId: string): string {
+  return `receipt-action-error:${receiptId}:${actionId}`
+}
+
 function isSentenceEnding(char: string): boolean {
   return SENTENCE_ENDINGS.includes(char)
 }
@@ -214,13 +222,10 @@ export interface ChatPipeline {
   stopGeneration: () => void
   /** 取消当前专注（今日面板按钮） */
   cancelFocus: () => Promise<void>
-  /** 撤销一条本地命令回执；幂等，成功后把回执标记为已撤销并弹出 Toast */
+  /** 撤销一条本地命令回执；成功只更新回执状态，失败用左下角浮层提示并可重试 */
   undoReceipt: (receiptId: string) => Promise<void>
   /** 提醒回执的推迟/关闭等按钮动作 */
   handleReceiptAction: (receiptId: string, actionId: string) => Promise<void>
-  /** 本地命令回执的轻量 Toast（撤销确认/失败） */
-  commandToast: CommandToastState | null
-  dismissCommandToast: () => void
 }
 
 export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline {
@@ -246,9 +251,10 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
   const receiptActionRegistryRef = useRef(
     new Map<string, () => Promise<ReceiptActionOutcome>>(),
   )
-  const [commandToast, setCommandToast] = useState<CommandToastState | null>(null)
-  const commandToastTimerRef = useRef<number | null>(null)
-  const commandToastSeqRef = useRef(0)
+  const retryUndoRef = useRef<(receiptId: string) => void>(() => undefined)
+  const retryReceiptActionRef = useRef<
+    (receiptId: string, actionId: string) => void
+  >(() => undefined)
 
   const isTtsEcho = (text: string): boolean => {
     const candidate = normalizeForEcho(text)
@@ -260,26 +266,6 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
 
   const addSystemMessage = useCallback((content: string): void => {
     setMessages((prev) => [...prev, { id: createMessageId('system'), role: 'system', content }])
-  }, [])
-
-  const showCommandToast = useCallback((text: string, tone: 'success' | 'error'): void => {
-    commandToastSeqRef.current += 1
-    setCommandToast({ id: commandToastSeqRef.current, text, tone })
-    if (commandToastTimerRef.current !== null) {
-      window.clearTimeout(commandToastTimerRef.current)
-    }
-    commandToastTimerRef.current = window.setTimeout(() => {
-      commandToastTimerRef.current = null
-      setCommandToast(null)
-    }, 3000)
-  }, [])
-
-  const dismissCommandToast = useCallback((): void => {
-    if (commandToastTimerRef.current !== null) {
-      window.clearTimeout(commandToastTimerRef.current)
-      commandToastTimerRef.current = null
-    }
-    setCommandToast(null)
   }, [])
 
   const undoReceipt = useCallback(
@@ -295,7 +281,26 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         result = { ok: false, message: '撤销失败，请稍后重试。' }
       }
       if (!result.ok) {
-        showCommandToast(result.message ?? '撤销失败，请稍后重试。', 'error')
+        const failureId = undoErrorOverlayId(receiptId)
+        pushOverlay({
+          id: failureId,
+          kind: 'command',
+          title: '撤销失败',
+          detail: result.message ?? '撤销失败，请稍后重试。',
+          tone: 'error',
+          dismissible: true,
+          actions: [
+            {
+              id: 'retry',
+              label: '重试',
+              tone: 'primary',
+              onSelect: () => {
+                dismissOverlay(failureId)
+                retryUndoRef.current(receiptId)
+              },
+            },
+          ],
+        })
         return
       }
       undoRegistryRef.current.delete(receiptId)
@@ -307,10 +312,10 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
           return { ...message, receipt: { ...message.receipt, undone: true } }
         }),
       )
-      showCommandToast(result.message ?? '已撤销', 'success')
+      dismissOverlay(undoErrorOverlayId(receiptId))
       useAppStore.getState().bumpTodayRefresh()
     },
-    [showCommandToast],
+    [],
   )
 
   const handleReceiptAction = useCallback(
@@ -326,9 +331,29 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         outcome = { ok: false, message: '操作失败，请稍后重试。' }
       }
       if (!outcome.ok) {
-        showCommandToast(outcome.message ?? '操作失败，请稍后重试。', 'error')
+        const failureId = receiptActionErrorOverlayId(receiptId, actionId)
+        pushOverlay({
+          id: failureId,
+          kind: 'command',
+          title: '操作失败',
+          detail: outcome.message ?? '操作失败，请稍后重试。',
+          tone: 'error',
+          dismissible: true,
+          actions: [
+            {
+              id: 'retry',
+              label: '重试',
+              tone: 'primary',
+              onSelect: () => {
+                dismissOverlay(failureId)
+                retryReceiptActionRef.current(receiptId, actionId)
+              },
+            },
+          ],
+        })
         return
       }
+      dismissOverlay(receiptActionErrorOverlayId(receiptId, actionId))
       if (outcome.receipt !== undefined) {
         const nextReceipt = outcome.receipt
         setMessages((prev) =>
@@ -344,14 +369,26 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
           }
         }
       }
-      if (outcome.message !== undefined) {
-        showCommandToast(outcome.message, 'success')
-      }
       // 回执动作可能改库（完成待办、延后提醒、取消专注等）；今日面板按需刷新。
       useAppStore.getState().bumpTodayRefresh()
     },
-    [showCommandToast],
+    [],
   )
+
+  useEffect(() => {
+    retryUndoRef.current = (receiptId: string): void => {
+      void undoReceipt(receiptId)
+    }
+  }, [undoReceipt])
+
+  useEffect(() => {
+    retryReceiptActionRef.current = (
+      receiptId: string,
+      actionId: string,
+    ): void => {
+      void handleReceiptAction(receiptId, actionId)
+    }
+  }, [handleReceiptAction])
 
   const appendAssistantMessage = useCallback(
     (text: string, speakMode: AssistantSpeakMode = 'voice-enabled'): void => {
@@ -1275,10 +1312,6 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       activeAssistantRef.current = null
       undoRegistryRef.current.clear()
       receiptActionRegistryRef.current.clear()
-      if (commandToastTimerRef.current !== null) {
-        window.clearTimeout(commandToastTimerRef.current)
-        commandToastTimerRef.current = null
-      }
     }
   }, [])
 
@@ -1318,7 +1351,5 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     cancelFocus,
     undoReceipt,
     handleReceiptAction,
-    commandToast,
-    dismissCommandToast,
   }
 }

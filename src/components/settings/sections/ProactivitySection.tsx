@@ -6,6 +6,7 @@ import {
   SettingsCard,
 } from '@/components/settings/SettingsUi'
 import type { SettingsSectionProps } from '@/components/settings/settingsTypes'
+import { pushOverlay } from '@/core/overlayQueue'
 import { useAppStore } from '@/store/useAppStore'
 
 function formatDateTime(timestamp: number): string {
@@ -257,7 +258,15 @@ export default function ProactivitySection({
             themeColor={themeColor}
             onToggle={() => {
               useAppStore.getState().markActiveInteraction()
-              setSilentMode(!silentMode)
+              const next = !silentMode
+              setSilentMode(next)
+              pushOverlay({
+                id: 'silent-mode',
+                kind: 'silent',
+                title: next ? '已进入静默模式' : '已恢复发声',
+                tone: 'info',
+                dismissible: true,
+              })
             }}
           />
         }

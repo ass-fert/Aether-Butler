@@ -14,13 +14,12 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
-import { DiagnosticExportToast } from '@/components/DiagnosticExportToast'
 import { buildDiagnosticExportRequest } from '@/core/healthContext'
+import { pushOverlay } from '@/core/overlayQueue'
 import { applyUpdateEvent } from '@/core/updateStatus'
 import { useAppStore } from '@/store/useAppStore'
 import type {
   AppInfo,
-  LogExportResult,
   UpdateEvent,
   UpdateStatus,
 } from '../../shared/ipc'
@@ -82,7 +81,6 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
   const [updateDetail, setUpdateDetail] = useState<UpdateEvent | null>(null)
   const [busy, setBusy] = useState<BusyAction>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
-  const [exportResult, setExportResult] = useState<LogExportResult | null>(null)
 
   const noticeTimerRef = useRef<number | null>(null)
   const loadedRef = useRef<boolean>(false)
@@ -203,24 +201,6 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
     }
   }, [showNotice])
 
-  const handleExport = useCallback(async (): Promise<void> => {
-    setBusy('export')
-    setExportResult(null)
-    try {
-      const result = await window.electronAPI.exportDiagnostics(buildDiagnosticExportRequest())
-      if (result.ok) {
-        setNotice(null)
-        setExportResult(result)
-      } else {
-        showNotice('error', result.message)
-      }
-    } catch (error: unknown) {
-      showNotice('error', `导出诊断包失败：${toMessage(error)}`)
-    } finally {
-      setBusy(null)
-    }
-  }, [showNotice])
-
   const handleOpenDir = useCallback(
     async (target: 'logs' | 'exports'): Promise<void> => {
       try {
@@ -237,6 +217,39 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
     },
     [showNotice],
   )
+
+  const handleExport = useCallback(async (): Promise<void> => {
+    setBusy('export')
+    try {
+      const result = await window.electronAPI.exportDiagnostics(buildDiagnosticExportRequest())
+      if (result.ok) {
+        setNotice(null)
+        pushOverlay({
+          id: 'diagnostic-export',
+          kind: 'diagnostic',
+          title: '诊断包已导出',
+          detail: result.message,
+          tone: 'success',
+          dismissible: true,
+          actions: [
+            {
+              id: 'open-exports',
+              label: '打开所在目录',
+              onSelect: () => {
+                void handleOpenDir('exports')
+              },
+            },
+          ],
+        })
+      } else {
+        showNotice('error', result.message)
+      }
+    } catch (error: unknown) {
+      showNotice('error', `导出诊断包失败：${toMessage(error)}`)
+    } finally {
+      setBusy(null)
+    }
+  }, [showNotice, handleOpenDir])
 
   const statusMeta = UPDATE_STATUS_META[updateStatus]
   const progress = updateDetail?.progress ?? null
@@ -528,17 +541,6 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
         </div>
       ) : null}
 
-      {exportResult !== null ? (
-        <DiagnosticExportToast
-          result={exportResult}
-          onOpenDir={() => {
-            void handleOpenDir('exports')
-          }}
-          onClose={() => {
-            setExportResult(null)
-          }}
-        />
-      ) : null}
     </div>
   )
 }

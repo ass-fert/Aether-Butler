@@ -10,13 +10,13 @@ import type { ReactElement } from 'react'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
 import { SettingsCard, SettingsSubCard } from '@/components/settings/SettingsUi'
 import type { SettingsSectionProps } from '@/components/settings/settingsTypes'
-import { DiagnosticExportToast } from '@/components/DiagnosticExportToast'
 import {
   buildDiagnosticExportRequest,
   collectHealthRendererContext,
   requestHealthRefresh,
 } from '@/core/healthContext'
 import { initMemoryService } from '@/core/memoryService'
+import { pushOverlay } from '@/core/overlayQueue'
 import type {
   HealthCapabilitiesResult,
   HealthCapabilityId,
@@ -26,7 +26,6 @@ import type {
   CapabilityStatus,
 } from '../../shared/health'
 import { LIVE2D_DOWNLOAD_URL } from '../../shared/health'
-import type { LogExportResult } from '../../shared/ipc'
 
 interface HealthGroup {
   id: string
@@ -183,7 +182,6 @@ export default function HealthSection({
   const [busyId, setBusyId] = useState<string | null>(null)
   const [exporting, setExporting] = useState<boolean>(false)
   const [notice, setNotice] = useState<QuickNotice | null>(null)
-  const [exportResult, setExportResult] = useState<LogExportResult | null>(null)
   const loadedRef = useRef<boolean>(false)
 
   const refresh = useCallback(async (mode: 'initial' | 'manual'): Promise<void> => {
@@ -242,13 +240,28 @@ export default function HealthSection({
     }
     setExporting(true)
     setNotice(null)
-    setExportResult(null)
     try {
       const exportResponse = await window.electronAPI.exportDiagnostics(
         buildDiagnosticExportRequest(),
       )
       if (exportResponse.ok) {
-        setExportResult(exportResponse)
+        pushOverlay({
+          id: 'diagnostic-export',
+          kind: 'diagnostic',
+          title: '诊断包已导出',
+          detail: exportResponse.message,
+          tone: 'success',
+          dismissible: true,
+          actions: [
+            {
+              id: 'open-exports',
+              label: '打开所在目录',
+              onSelect: () => {
+                void handleOpenExports()
+              },
+            },
+          ],
+        })
       } else {
         setNotice({ text: exportResponse.message })
       }
@@ -257,7 +270,7 @@ export default function HealthSection({
     } finally {
       setExporting(false)
     }
-  }, [exporting])
+  }, [exporting, handleOpenExports])
 
   const handleAction = useCallback(
     async (item: HealthCapabilityItem): Promise<void> => {
@@ -529,17 +542,6 @@ export default function HealthSection({
         )}
       </HighlightField>
 
-      {exportResult !== null ? (
-        <DiagnosticExportToast
-          result={exportResult}
-          onOpenDir={() => {
-            void handleOpenExports()
-          }}
-          onClose={() => {
-            setExportResult(null)
-          }}
-        />
-      ) : null}
     </div>
   )
 }

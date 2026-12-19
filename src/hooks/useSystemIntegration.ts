@@ -9,6 +9,7 @@ import { useProactiveHeartbeat } from '@/core/useProactiveHeartbeat'
 import { stopAllLipSync } from '@/core/voiceService'
 import { importLegacyAiKeyIfAny, refreshAiKeyStatus } from '@/core/aiKeyService'
 import { migrateLegacyLocalReminders } from '@/core/localReminderMigration'
+import { pushOverlay } from '@/core/overlayQueue'
 import { requestProactivity } from '@/core/proactivityClient'
 import type { UntrustedSource } from '@/core/untrustedData'
 import { useWeather } from '@/hooks/useWeather'
@@ -362,7 +363,15 @@ export function useSystemIntegration(
     return bridge.desktop.onSilentModeToggle(() => {
       const state = useAppStore.getState()
       state.markActiveInteraction()
-      state.setSilentMode(!state.silentMode)
+      const next = !state.silentMode
+      state.setSilentMode(next)
+      pushOverlay({
+        id: 'silent-mode',
+        kind: 'silent',
+        title: next ? '已进入静默模式' : '已恢复发声',
+        tone: 'info',
+        dismissible: true,
+      })
     })
   }, [])
 

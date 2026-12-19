@@ -21,19 +21,19 @@ import {
 import ChatArea from '@/components/ChatArea'
 import type { ChatAreaHandle } from '@/components/ChatArea'
 import CharacterSwitcher from '@/components/CharacterSwitcher'
-import CommandToast from '@/components/CommandToast'
 import ConfettiOverlay from '@/components/ConfettiOverlay'
 import ErrorBoundary from '@/components/ErrorBoundary'
 import Live2DCanvas from '@/components/Live2DCanvas'
 import MediaControlBar from '@/components/MediaControlBar'
+import NotificationOverlay from '@/components/NotificationOverlay'
 import ParticleOverlay from '@/components/ParticleOverlay'
 import QuickInputBar from '@/components/QuickInputBar'
 import TodayPanel from '@/components/TodayPanel'
 import ToastHost from '@/components/ToastHost'
-import WeatherSuggestionToast from '@/components/WeatherSuggestionToast'
 import { HAND_GESTURE_LABELS } from '@/core/gestureTypes'
 import { useChatPipeline } from '@/hooks/useChatPipeline'
 import { useSystemIntegration } from '@/hooks/useSystemIntegration'
+import { dismissOverlay, pushOverlay } from '@/core/overlayQueue'
 import { useAppStore } from '@/store/useAppStore'
 import type { SettingsTabId } from '@/components/settings/settingsNav'
 
@@ -109,7 +109,6 @@ export default function App(): ReactElement {
   const mouseTrack = useAppStore((state) => state.model.mouseTrack)
   const renderMode = useAppStore((state) => state.model.renderMode)
   const weatherSuggestion = useAppStore((state) => state.weatherSuggestion)
-  const setWeatherSuggestion = useAppStore((state) => state.setWeatherSuggestion)
   const expensePanelOpen = useAppStore((state) => state.expensePanelOpen)
   const setExpensePanelOpen = useAppStore((state) => state.setExpensePanelOpen)
   const openExpensePanel = useAppStore((state) => state.openExpensePanel)
@@ -130,8 +129,6 @@ export default function App(): ReactElement {
     submitQuickLocalCommand,
     undoReceipt,
     handleReceiptAction,
-    commandToast,
-    dismissCommandToast,
     handleLive2DInteraction,
   } = useChatPipeline()
 
@@ -234,13 +231,45 @@ export default function App(): ReactElement {
     state.setWeatherSuggestion(null)
   }, [])
 
-  const handleDismissWeatherSuggestion = useCallback((): void => {
-    setWeatherSuggestion(null)
-  }, [setWeatherSuggestion])
-
   const handleCloseExpensePanel = useCallback((): void => {
     setExpensePanelOpen(false)
   }, [setExpensePanelOpen])
+
+  // 天气建议不属于聊天流：改由左下角浮层承载，带确认动作。
+  useEffect(() => {
+    if (weatherSuggestion === null) {
+      return
+    }
+    const suggestion = weatherSuggestion
+    const overlayId = 'weather-suggestion'
+    const dismissIfCurrent = (): void => {
+      const state = useAppStore.getState()
+      if (state.weatherSuggestion === suggestion) {
+        state.setWeatherSuggestion(null)
+      }
+    }
+    pushOverlay({
+      id: overlayId,
+      kind: 'weather',
+      title: '天气变化',
+      detail: suggestion.message,
+      tone: 'warning',
+      dismissible: true,
+      actions: [
+        {
+          id: 'accept',
+          label: '切换',
+          tone: 'primary',
+          onSelect: handleAcceptWeatherSuggestion,
+        },
+        { id: 'dismiss', label: '保持当前', onSelect: dismissIfCurrent },
+      ],
+      onDismiss: dismissIfCurrent,
+    })
+    return () => {
+      dismissOverlay(overlayId)
+    }
+  }, [weatherSuggestion, handleAcceptWeatherSuggestion])
 
   // 全局快捷键：主进程先显示/聚焦主窗口，再通知这里打开 overlay
   useEffect(() => {
@@ -514,15 +543,8 @@ export default function App(): ReactElement {
         </ErrorBoundary>
       ) : null}
 
-      {/* 天气变化建议：z-50，高于设置抽屉，避免被面板盖住 */}
-      <WeatherSuggestionToast
-        suggestion={weatherSuggestion}
-        themeColor={themeColor}
-        onAccept={handleAcceptWeatherSuggestion}
-        onDismiss={handleDismissWeatherSuggestion}
-      />
-
-      <CommandToast toast={commandToast} onDismiss={dismissCommandToast} />
+      {/* 左下角浮层：只承载非聊天流的即时提示；聊天回执仍在 ChatArea 内 */}
+      <NotificationOverlay />
 
       {/* 摄像头异常 Toast：开关已经自动回滚，这里只解释「为什么关了」 */}
       {cameraNotice !== null ? (
