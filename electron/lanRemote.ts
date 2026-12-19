@@ -447,27 +447,17 @@ async function closeServer(server: HttpServer): Promise<void> {
   server.closeAllConnections?.()
   await new Promise<void>((resolve) => {
     let settled = false
+    let timer: NodeJS.Timeout | null = null
     const done = (): void => {
       if (settled) return
       settled = true
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
       resolve()
     }
-    server.close(() => {
-      done()
-    })
-    // 兜底：极老的 Node 或 keep-alive 连接可能让 close 迟迟不回调
-    setTimeout(done, 1_500)
-  })
-}
-
-async function closeWebSocketServer(server: WebSocketServer): Promise<void> {
-  await new Promise<void>((resolve) => {
-    let settled = false
-    const done = (): void => {
-      if (settled) return
-      settled = true
-      resolve()
-    }
+    timer = setTimeout(done, 1_500)
     try {
       server.close(() => {
         done()
@@ -475,12 +465,55 @@ async function closeWebSocketServer(server: WebSocketServer): Promise<void> {
     } catch {
       done()
     }
-    setTimeout(done, 1_500)
+    // 兜底：极老的 Node 或 keep-alive 连接可能让 close 迟迟不回调
+  })
+}
+
+async function closeWebSocketServer(server: WebSocketServer): Promise<void> {
+  await new Promise<void>((resolve) => {
+    let settled = false
+    let timer: NodeJS.Timeout | null = null
+    const done = (): void => {
+      if (settled) return
+      settled = true
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      resolve()
+    }
+    timer = setTimeout(done, 1_500)
+    try {
+      server.close(() => {
+        done()
+      })
+    } catch {
+      done()
+    }
   })
 }
 
 export function getLanStatus(): LanRemoteStatus {
   return buildStatus()
+}
+
+export interface LanRemoteRuntimeState {
+  running: boolean
+  port: number | null
+  httpServerActive: boolean
+  webSocketServerActive: boolean
+  clientCount: number
+}
+
+/** 只读、脱敏的局域网运行时状态；绝不包含 token、URL、IP 或二维码。 */
+export function getLanRemoteState(): LanRemoteRuntimeState {
+  return {
+    running,
+    port,
+    httpServerActive: httpServer !== null,
+    webSocketServerActive: wss !== null,
+    clientCount: clients.size,
+  }
 }
 
 /** 仅供主进程日志脱敏读取；Token 不得进入任何日志输出 */
@@ -662,8 +695,14 @@ export function stopLanRemote(): Promise<LanRemoteStatus> {
   return stopping
 }
 
-/** 应用退出：同步关闭所有资源，不等 Promise（进程马上就要结束） */
-export function disposeLanRemote(): void {
+/** 应用退出：优先走统一停止路径等待 HTTP/WS close，再做一次残留兜底。 */
+export async function disposeLanRemote(): Promise<void> {
+  try {
+    await stopLanRemote()
+  } catch (error: unknown) {
+    log.warn('[lan] 退出时关闭局域网服务失败:', toMessage(error))
+  }
+
   for (const client of clients) {
     try {
       client.terminate()

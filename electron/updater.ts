@@ -316,3 +316,16 @@ export function disposeAutoUpdater(): void {
     autoCheckTimer = null
   }
 }
+
+export interface AutoUpdaterTimerState {
+  firstCheckTimerActive: boolean
+  autoCheckTimerActive: boolean
+}
+
+/** 只读：自动更新定时器状态，供退出日志和测试确认清理完成。 */
+export function getAutoUpdaterTimerState(): AutoUpdaterTimerState {
+  return {
+    firstCheckTimerActive: firstCheckTimer !== null,
+    autoCheckTimerActive: autoCheckTimer !== null,
+  }
+}

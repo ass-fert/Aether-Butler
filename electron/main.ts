@@ -1,31 +1,53 @@
 import * as path from 'node:path'
 import { app, BrowserWindow, dialog, powerMonitor } from 'electron'
+import log from 'electron-log/main'
 import { MQTT_STATUS_CHANNEL, type MqttStatus } from '../shared/ipc'
 import { APP_ORIGIN, registerAppProtocol, registerAppScheme } from './appProtocol'
-import { disposeAiClients } from './aiClient'
-import { disposeFocusTimer } from './focusTimer'
+import { disposeAiClients, getActiveAiRequestCount } from './aiClient'
+import { disposeFocusTimer, getFocusTimerState } from './focusTimer'
 import { disposeReminderScheduler, initReminderScheduler } from './reminderScheduler'
-import { closeDatabase, initDatabase } from './db'
+import { closeDatabase, initDatabase, isDatabaseOpen } from './db'
 import { registerIpcHandlers } from './ipc'
-import { disposeHeartbeat, initHeartbeat } from './heartbeat'
+import { disposeHeartbeat, initHeartbeat, isHeartbeatTimerActive } from './heartbeat'
 import { initLogger } from './logger'
-import { disposeMediaSession, initMediaSession } from './mediaSession'
-import { initPlugins } from './plugins'
-import { disposeLanRemote } from './lanRemote'
+import {
+  disposeMediaSession,
+  getMediaSessionState,
+  initMediaSession,
+} from './mediaSession'
+import {
+  disposePlugins,
+  getPluginRuntimeState,
+  initPlugins,
+} from './plugins'
+import { disposeLanRemote, getLanRemoteState } from './lanRemote'
 import { initSmtpFromDisk } from './mailer'
 import { decodeMediaUrlPath, isMediaAllowed, loadMediaAllowlist } from './media'
 import {
   disconnectMQTT,
   getMqttStatus,
   initMqttFromDisk,
+  isMqttClientActive,
   onMqttStatusChange,
 } from './mqttService'
-import { disposeAutoUpdater, initAutoUpdater } from './updater'
+import {
+  disposeAutoUpdater,
+  getAutoUpdaterTimerState,
+  initAutoUpdater,
+} from './updater'
 import {
   attachVoiceRuntime,
   disposeVoiceRuntime,
   initVoiceRuntime,
+  isVoiceRuntimeActive,
 } from './voiceRuntime'
+import { initializeSingleInstance } from './singleInstance'
+import {
+  createQuitController,
+  resolveDebugHangModule,
+  resolveQuitTimeoutMs,
+  type DisposePhase,
+} from './quitLifecycle'
 
 /**
  * 开发环境由 vite-plugin-electron 注入的地址；生产环境为 undefined。
@@ -34,19 +56,6 @@ import {
  */
 const DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
 
-/**
- * 日志必须最先初始化：下面任何一行（包括 registerAppScheme）在坏环境下都可能抛错，
- * 没有日志就只能给用户一个「双击没反应」的黑盒。
- */
-initLogger()
-
-/**
- * 必须在 ready 之前注册 privileged scheme。
- * 放在模块顶层而不是 bootstrap 里，是因为 app 可能已经被其他模块先 await 过，
- * 这里的执行顺序只由模块加载顺序保证，越早越安全。
- */
-registerAppScheme()
-
 /** 生产环境的渲染资源根目录：dist-electron/../dist */
 const RENDERER_DIST_DIR = path.join(__dirname, '../dist')
 
@@ -54,6 +63,13 @@ const RENDERER_DIST_DIR = path.join(__dirname, '../dist')
 const IDLE_THRESHOLD_SECONDS = 300
 /** 空闲轮询间隔：10 秒 */
 const IDLE_POLL_INTERVAL_MS = 10_000
+
+/** 退出清理各阶段的单任务超时；总超时由环境变量/quitLifecycle 统一控制。 */
+const QUIT_TASK_TIMEOUT_MS = 1_000
+const QUIT_PLUGIN_TIMEOUT_MS = 2_000
+const QUIT_MEDIA_TIMEOUT_MS = 1_500
+const QUIT_NETWORK_TIMEOUT_MS = 1_500
+const QUIT_DATABASE_TIMEOUT_MS = 1_000
 
 let mainWindow: BrowserWindow | null = null
 let idleTimer: NodeJS.Timeout | null = null
@@ -210,6 +226,128 @@ function stopIdleWatch(): void {
   isSleeping = false
 }
 
+/** 三阶段退出顺序：先停触发源/在途任务，再断网络，最后关数据库。 */
+function buildQuitPhases(): readonly DisposePhase[] {
+  return [
+    {
+      name: 'stop',
+      tasks: [
+        { name: 'idleWatch', run: stopIdleWatch, timeoutMs: QUIT_TASK_TIMEOUT_MS },
+        {
+          name: 'reminderScheduler',
+          run: disposeReminderScheduler,
+          timeoutMs: QUIT_TASK_TIMEOUT_MS,
+        },
+        { name: 'heartbeat', run: disposeHeartbeat, timeoutMs: QUIT_TASK_TIMEOUT_MS },
+        { name: 'autoUpdater', run: disposeAutoUpdater, timeoutMs: QUIT_TASK_TIMEOUT_MS },
+        { name: 'focusTimer', run: disposeFocusTimer, timeoutMs: QUIT_TASK_TIMEOUT_MS },
+        { name: 'aiClients', run: disposeAiClients, timeoutMs: QUIT_TASK_TIMEOUT_MS },
+        { name: 'plugins', run: disposePlugins, timeoutMs: QUIT_PLUGIN_TIMEOUT_MS },
+        {
+          name: 'mediaSession',
+          run: disposeMediaSession,
+          timeoutMs: QUIT_MEDIA_TIMEOUT_MS,
+        },
+        {
+          name: 'voiceRuntime',
+          run: disposeVoiceRuntime,
+          timeoutMs: QUIT_TASK_TIMEOUT_MS,
+        },
+      ],
+    },
+    {
+      name: 'network',
+      tasks: [
+        {
+          name: 'lanRemote',
+          run: disposeLanRemote,
+          timeoutMs: QUIT_NETWORK_TIMEOUT_MS,
+        },
+        { name: 'mqtt', run: disconnectMQTT, timeoutMs: QUIT_TASK_TIMEOUT_MS },
+      ],
+    },
+    {
+      name: 'database',
+      tasks: [
+        {
+          name: 'database',
+          run: closeDatabase,
+          timeoutMs: QUIT_DATABASE_TIMEOUT_MS,
+        },
+      ],
+    },
+  ]
+}
+
+/**
+ * 只读资源快照：只包含布尔值、计数和端口。
+ * 不包含 token、API Key、URL、二维码、路径、用户标题、插件代码或插件文件名。
+ */
+function collectLifecycleResources(): Record<string, unknown> {
+  return {
+    idleWatch: { timerActive: idleTimer !== null },
+    heartbeat: { timerActive: isHeartbeatTimerActive() },
+    focusTimer: getFocusTimerState(),
+    aiClients: { activeRequests: getActiveAiRequestCount() },
+    plugins: getPluginRuntimeState(),
+    mediaSession: getMediaSessionState(),
+    voiceRuntime: { active: isVoiceRuntimeActive() },
+    lanRemote: getLanRemoteState(),
+    mqtt: { clientActive: isMqttClientActive() },
+    autoUpdater: getAutoUpdaterTimerState(),
+    database: { open: isDatabaseOpen() },
+  }
+}
+
+function installLifecycleHandlers(): void {
+  const controller = createQuitController({
+    phases: buildQuitPhases(),
+    timeoutMs: resolveQuitTimeoutMs(process.env),
+    debugHangModule: resolveDebugHangModule(process.env),
+    exit: (code) => {
+      app.exit(code)
+    },
+    log: (message, fields) => {
+      log.info(message, fields)
+    },
+    snapshot: collectLifecycleResources,
+  })
+
+  // 所有窗口关闭：保持原行为，先停表再退出；真正清理由 before-quit runner 统一执行。
+  app.on('window-all-closed', () => {
+    stopIdleWatch()
+    if (process.platform !== 'darwin') {
+      app.quit()
+    }
+  })
+
+  // 首次 before-quit 阻止默认退出并进入异步清理；后续重复触发由 controller 幂等忽略。
+  app.on('before-quit', (event) => {
+    controller.handleBeforeQuit(event)
+  })
+}
+
+function startPrimaryInstance(): void {
+  // 单实例锁成功后才初始化日志与协议；第二实例不触碰任何服务。
+  initLogger()
+
+  /**
+   * 必须在 ready 之前注册 privileged scheme。
+   * 放在主流程最开头而不是 bootstrap 里，是因为 app 可能已经被其他模块先 await 过，
+   * 这里的执行顺序只由模块加载顺序保证，越早越安全。
+   */
+  registerAppScheme()
+
+  installLifecycleHandlers()
+
+  bootstrap().catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error('[main] 主进程启动失败:', message)
+    stopIdleWatch()
+    app.quit()
+  })
+}
+
 async function bootstrap(): Promise<void> {
   await app.whenReady()
   let databaseInitError: string | null = null
@@ -310,42 +448,8 @@ async function bootstrap(): Promise<void> {
   })
 }
 
-// 所有窗口关闭：先停表再退出，避免定时器在退出流程中继续跑
-app.on('window-all-closed', () => {
-  stopIdleWatch()
-  if (process.platform !== 'darwin') {
-    app.quit()
-  }
-})
-
-// 用户从任务栏/托盘退出、或 app.quit() 被调用时的兜底清理
-app.on('before-quit', () => {
-  stopIdleWatch()
-  // 中止所有在途 AI 请求：主进程退出后不允许继续占用连接/回调
-  disposeAiClients()
-  // 清掉专注一次性定时器：退出后不再弹系统通知/广播
-  disposeFocusTimer()
-  // 清掉提醒调度器的轮询与精确 timeout；必须在关库之前
-  disposeReminderScheduler()
-  // 清掉更新定时器：否则退出流程里可能再发起一次 checkForUpdates
-  disposeAutoUpdater()
-  // 清掉主动心跳定时器：关闭应用后不允许再有任何触发源
-  disposeHeartbeat()
-  // 杀掉媒体轮询子进程：不能留下孤儿 PowerShell
-  disposeMediaSession()
-  // 关闭局域网 HTTP/WS 服务器：释放端口与手机连接
-  disposeLanRemote()
-  // 杀掉语音 utility 宿主：否则子进程会比主窗口活得久
-  disposeVoiceRuntime()
-  // 优雅断开 MQTT：force=true 不等未确认报文，避免退出流程被网络卡住
-  disconnectMQTT()
-  // 关库：WAL 模式下不 close 会留下 -wal/-shm 文件，下次启动虽然能恢复但会慢一拍
-  closeDatabase()
-})
-
-bootstrap().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error)
-  console.error('[main] 主进程启动失败:', message)
-  stopIdleWatch()
-  app.quit()
-})
+/**
+ * 单实例锁必须在 app.whenReady() 之前抢；失败时 initializeSingleInstance 会立刻 quit，
+ * 不会调用 startPrimaryInstance，因此不会初始化 DB、调度器、MQTT、语音、LAN 或插件。
+ */
+initializeSingleInstance(app, () => mainWindow, startPrimaryInstance)

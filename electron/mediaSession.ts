@@ -507,19 +507,51 @@ export function initMediaSession(): void {
   startPoller()
 }
 
-/** 退出时杀掉常驻 PowerShell，避免留下孤儿进程 */
-export function disposeMediaSession(): void {
+export interface MediaSessionRuntimeState {
+  disposed: boolean
+  pollerActive: boolean
+  restartTimerActive: boolean
+}
+
+/** 只读：媒体轮询子进程与重启定时器状态；不包含媒体标题或路径。 */
+export function getMediaSessionState(): MediaSessionRuntimeState {
+  return {
+    disposed,
+    pollerActive: poller !== null,
+    restartTimerActive: restartTimer !== null,
+  }
+}
+
+/** 退出时杀掉常驻 PowerShell，并尽量等待子进程 close，避免留下孤儿进程。 */
+export async function disposeMediaSession(): Promise<void> {
   disposed = true
   if (restartTimer !== null) {
     clearTimeout(restartTimer)
     restartTimer = null
   }
-  if (poller !== null) {
-    try {
-      poller.kill()
-    } catch {
-      // 进程可能已退出
-    }
-    poller = null
+  const child = poller
+  poller = null
+  if (child === null) {
+    return
   }
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return
+  }
+  await new Promise<void>((resolve) => {
+    let settled = false
+    const done = (): void => {
+      if (settled) {
+        return
+      }
+      settled = true
+      resolve()
+    }
+    child.once('close', done)
+    child.once('error', done)
+    try {
+      child.kill()
+    } catch {
+      done()
+    }
+  })
 }

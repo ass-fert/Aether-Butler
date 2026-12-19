@@ -244,6 +244,11 @@ export function getDatabaseStatus(): DbStatus {
   return { ...databaseStatus }
 }
 
+/** 只读：数据库连接是否仍持有，供退出日志和测试确认 closeDatabase 已生效。 */
+export function isDatabaseOpen(): boolean {
+  return db !== null
+}
+
 /** 打开数据库并安全迁移 schema；重复调用安全 */
 export async function initDatabase(): Promise<void> {
   if (db !== null) {

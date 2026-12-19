@@ -357,3 +357,8 @@ export function disposeVoiceRuntime(): void {
   }
   runtime = null
 }
+
+/** 只读：离线语音 utility 宿主是否仍存活。 */
+export function isVoiceRuntimeActive(): boolean {
+  return runtime !== null
+}

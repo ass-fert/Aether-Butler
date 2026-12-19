@@ -129,6 +129,11 @@ export function getMqttStatus(): MqttStatus {
   return currentStatus
 }
 
+/** 只读：当前是否还持有 MQTT client（不暴露 broker、凭据或主题）。 */
+export function isMqttClientActive(): boolean {
+  return client !== null
+}
+
 export function onMqttStatusChange(listener: (status: MqttStatus) => void): () => void {
   statusListeners.add(listener)
   return () => {

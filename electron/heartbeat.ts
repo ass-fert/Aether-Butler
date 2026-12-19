@@ -289,3 +289,8 @@ export function disposeHeartbeat(): void {
     timer = null
   }
 }
+
+/** 只读：心跳定时器是否仍活跃。 */
+export function isHeartbeatTimerActive(): boolean {
+  return timer !== null
+}

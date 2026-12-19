@@ -147,3 +147,16 @@ export function registerFocusIpc(): void {
 export function disposeFocusTimer(): void {
   cancelActiveFocus()
 }
+
+export interface FocusTimerState {
+  active: boolean
+  timerActive: boolean
+}
+
+/** 只读：当前专注与定时器是否仍活跃，不包含专注标题等用户内容。 */
+export function getFocusTimerState(): FocusTimerState {
+  return {
+    active: activeFocus !== null,
+    timerActive: activeFocus !== null && activeFocus.timer !== null,
+  }
+}

@@ -389,3 +389,8 @@ export function disposeAiClients(): void {
   }
   activeRequests.clear()
 }
+
+/** 只读：当前在途 AI 请求数量，供退出日志和测试确认全部中止。 */
+export function getActiveAiRequestCount(): number {
+  return activeRequests.size
+}
