@@ -62,6 +62,7 @@
 - 🎭 **Multi-character profiles** — each character owns its Live2D model, avatar, system prompt, and TTS voice. Switch from the title bar and the stage, prompt, and voice follow in one click.
 - 🧩 **Trusted local plugins** — drop a `.js` / `.cjs` into `userData/plugins` to hook `onUserInput`, `onAIResponse`, and `onActionTriggered`. Plugins run in a restricted `vm` context with `fetch`, logging, and an `emit()` event bus — no `require`, no `process`. Enable/disable state is stored per filename in `userData/plugins-state.json`; plugin timers are cleaned on disable, reload, and quit.
 - 📱 **LAN phone companion** — turn on the local server and scan the QR code. Your phone becomes a chat input, media remote, and motion panel; the same 6-digit token guards the WebSocket upgrade with a hard 403.
+- 📡 **Relay phone companion** — a self-hosted relay in `server/` lets the phone reach the PC across networks. The PC device token stays in the main process, and replies are unicast back to the requesting phone.
 - 🎛️ **System-aware body** — Windows SMTC media controls, BPM / microphone-driven rhythm, MediaPipe hand gestures, camera gaze, and a proactive heartbeat that lets her start the conversation when you've been quiet.
 - 🚀 **Entry points with a governor** — a read-only today panel, a global `Alt+Space` quick-input bar, tray/close-to-tray/start-at-login controls, and a single ProactivityGovernor for quiet hours, silent/focus/fullscreen suppression, consecutive-ignore downgrade, and daily caps.
 
@@ -78,6 +79,7 @@
 - 🎭 **多角色**：每个角色独立拥有 Live2D 模型、头像、人设与 TTS 音色；标题栏一键切换，舞台、Prompt、音色同步更新。
 - 🧩 **本地插件**：把 `.js` / `.cjs` 放进 `userData/plugins`，即可挂 `onUserInput` / `onAIResponse` / `onActionTriggered`；插件在受限 `vm` 上下文里运行，只有 `fetch`、日志与 `emit()`，没有 `require` / `process`。启用/禁用状态按文件名保存在 `userData/plugins-state.json`；禁用、重载和退出时会清理插件定时器。
 - 📱 **手机遥控**：打开局域网服务器扫码即可把手机变成聊天输入、媒体遥控和动作面板；6 位 Token 校验 WebSocket 握手，错误直接 403。
+- 📡 **跨网中继**：通过自托管 `server/` 让手机在局域网外也能连接 PC；设备 Token 只存在主进程，回复按请求来源单播回手机。
 - 🎛️ **系统感知身体**：Windows SMTC 媒体控制、麦克风 BPM 律动、MediaPipe 手势、摄像头视线跟随，以及在你安静太久时主动开口的心跳问候。
 - 🚀 **高频入口与主动治理**：只读今日面板、全局 `Alt+Space` 快捷输入、托盘/关闭到托盘/开机自启，以及统一的 ProactivityGovernor（勿扰、静默、专注、全屏、连续忽略降频、每日上限）。
 
@@ -376,6 +378,57 @@ controller/timeouts, or diagnostic-package redaction rules.
   capped at 200 per fetch with client-side pagination, recent expenses are capped at 50,
   and the app’s minimum 960 px window means the `<900 px` single-column breakpoint is
   verified with viewport emulation rather than the normal window minimum.
+
+## 🛰️ 中继服务器（server/）
+
+`server/` 是独立的 Node.js WebSocket 中继服务，当前版本 **1.1.0**；根桌面项目版本
+**1.0.0**。两者独立安装、独立构建、独立发布。协议、Token CLI、反向代理与部署说明见
+[server/README.md](server/README.md)。PC 端“服务器中继”配置只保存服务器地址、设备名、
+自动连接开关与 server CLI 生成的 **PC 设备 Token**；Token 由主进程安全存储，渲染层只读
+`已配置/未配置`。
+
+### 外部服务
+
+设置 → 系统与生态 → 外部服务，按界面顺序包含三个区块：
+
+1. **MQTT 物联网** — Broker 地址与用户名/密码，保存后连接。
+2. **SMTP 邮件** — Host、端口、发件账号与默认收件人，用于测试邮件与 AI 发信。
+3. **服务器中继** — 中继服务器地址、设备 Token、设备名、启动时自动连接，以及连接状态、
+   测试并连接、立即连接与断开连接。Token 输入框保存后清空，只显示“已配置”。
+
+“测试并连接”会保存当前表单并调用与“立即连接”相同的连接流程，测试成功后保持连接；
+autoConnect 关闭时保存 Token 后会提示“已保存，可点击测试并连接”。健康中心的“服务器中继”
+在未配置、Token 失效/撤销、连接失败或重连中时给出对应状态，`openSettings:services` 会打开
+本页的“服务器中继”区块。
+
+### 已知行为
+
+- **LAN 源回复仍是广播**：Batch B 的 LAN 协议没有每客户端设备 ID/请求 ID，PC 无法在
+  不改 LAN 协议的前提下精确回发；LAN 来源继续走现有 `broadcastLan`，回复对所有 LAN
+  客户端可见。手机应选择一条通道（LAN 或中继）；PC 不做跨通道身份合并与去重。如需
+  LAN 精确回发，需要扩展 Batch B 协议，留待 v1.1。
+- **中继源严格单播**：中继请求的最终 AI 回复与本地命令回执按 `deviceId + 入站 eventId`
+  单播回发起手机；本地 PC 输入的 AI 回复仍走现有 LAN 广播，不镜像到中继。
+- I-2 不实现持久离线 outbox 与事件去重：未 `registered` 时回传直接失败，连接内待响应
+  请求在断开/退出时清空；手机离线的可靠排队与去重由后续 I-4 处理。
+- `finance.*` / `reminder.*` 中继信封目前只做无 UI 的 passthrough，I-2 不产生聊天流
+  系统消息、Toast、TTS 或数据库写入；I-4 再接。
+- Token 被服务器撤销（WebSocket close 4003）后进入错误态并提示在 server CLI 重新生成，
+  不会自动重试；HTTP 401 同样不自动重试。
+- 诊断包中的中继配置只输出 `type/configured`，不输出 Token 或服务器地址值；健康详情里的
+  server URL 走现有诊断脱敏规则变成 `<url>`。主进程日志不记录 Token、完整 URL 或 payload。
+
+### 构建与测试
+
+```bash
+npm --prefix server ci
+npm --prefix server run typecheck
+npm --prefix server test
+npm --prefix server run build
+```
+
+CI 中的 `server-tests` job 会在 Linux runner 上执行上述命令；根项目的 `typecheck-and-build`
+job 保持不变。
 
 ## 🗺️ Roadmap
 

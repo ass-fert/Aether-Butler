@@ -67,3 +67,31 @@ jobs:
             dist-electron/
           retention-days: 7
           if-no-files-found: error
+
+  server-tests:
+    name: relay server tests (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install server dependencies
+        run: npm --prefix server ci
+
+      - name: Type-check relay server
+        run: npm --prefix server run typecheck
+
+      - name: Relay server tests
+        run: npm --prefix server test
+
+      - name: Build relay server
+        run: npm --prefix server run build
