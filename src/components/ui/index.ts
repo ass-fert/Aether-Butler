@@ -1,11 +1,19 @@
 export { Button, IconButton } from './Button'
-export type { ButtonProps, ButtonSize, ButtonVariant, IconButtonProps } from './Button'
+export type {
+  ButtonAlign,
+  ButtonProps,
+  ButtonSize,
+  ButtonVariant,
+  IconButtonProps,
+} from './Button'
 export { Input, Select, Textarea } from './Input'
 export type {
   ControlSize,
+  ControlWidth,
   InputProps,
   SelectProps,
   TextareaProps,
+  TextareaResize,
 } from './Input'
 export { default as Modal } from './Modal'
 export type { ModalProps } from './Modal'

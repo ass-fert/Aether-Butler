@@ -1,11 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
-import {
-  INPUT_CLASS,
-  SettingField,
-  SettingsCard,
-} from '@/components/settings/SettingsUi'
+import { SettingField, SettingsCard } from '@/components/settings/SettingsUi'
 import type { SettingsSectionProps } from '@/components/settings/settingsTypes'
+import { Input, Switch } from '@/components/ui'
 import { pushOverlay } from '@/core/overlayQueue'
 import { useAppStore } from '@/store/useAppStore'
 
@@ -21,41 +18,7 @@ function formatDateTime(timestamp: number): string {
   })
 }
 
-function ToggleSwitch({
-  checked,
-  label,
-  themeColor,
-  onToggle,
-}: {
-  checked: boolean
-  label: string
-  themeColor: string
-  onToggle: () => void
-}): ReactElement {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={onToggle}
-      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-        checked ? '' : 'bg-ink-faint/40'
-      }`}
-      style={checked ? { backgroundColor: themeColor } : undefined}
-    >
-      <span
-        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-          checked ? 'translate-x-[22px]' : 'translate-x-0.5'
-        }`}
-      />
-    </button>
-  )
-}
-
-export default function ProactivitySection({
-  themeColor,
-}: SettingsSectionProps): ReactElement {
+export default function ProactivitySection(_props: SettingsSectionProps): ReactElement {
   const proactive = useAppStore((state) => state.proactive)
   const updateProactive = useAppStore((state) => state.updateProactive)
   const silentMode = useAppStore((state) => state.silentMode)
@@ -105,12 +68,11 @@ export default function ProactivitySection({
         fieldId="proactivity-master"
         label="主动问候"
         aside={
-          <ToggleSwitch
+          <Switch
             checked={proactive.enabled}
             label="开启主动问候"
-            themeColor={themeColor}
-            onToggle={() => {
-              updateProactive({ enabled: !proactive.enabled })
+            onChange={(next) => {
+              updateProactive({ enabled: next })
             }}
           />
         }
@@ -125,15 +87,14 @@ export default function ProactivitySection({
         fieldId="proactivity-quiet"
         label="勿扰时段"
         aside={
-          <ToggleSwitch
+          <Switch
             checked={proactive.quietHours.enabled}
             label="开启勿扰时段"
-            themeColor={themeColor}
-            onToggle={() => {
+            onChange={(next) => {
               updateProactive({
                 quietHours: {
                   ...proactive.quietHours,
-                  enabled: !proactive.quietHours.enabled,
+                  enabled: next,
                 },
               })
             }}
@@ -142,7 +103,7 @@ export default function ProactivitySection({
         hint="本地时间。时段内所有主动行为都不放行；提醒到点、专注结束等用户显式设置的行为不受影响。"
       >
         <div className="flex items-center gap-2">
-          <input
+          <Input
             type="time"
             aria-label="勿扰开始时间"
             value={proactive.quietHours.start}
@@ -152,10 +113,10 @@ export default function ProactivitySection({
                 quietHours: { ...proactive.quietHours, start: event.target.value },
               })
             }}
-            className={`${INPUT_CLASS} w-auto`}
+            width="auto"
           />
           <span className="text-xs text-ink-faint">至</span>
-          <input
+          <Input
             type="time"
             aria-label="勿扰结束时间"
             value={proactive.quietHours.end}
@@ -165,7 +126,7 @@ export default function ProactivitySection({
                 quietHours: { ...proactive.quietHours, end: event.target.value },
               })
             }}
-            className={`${INPUT_CLASS} w-auto`}
+            width="auto"
           />
         </div>
       </SettingField>
@@ -178,7 +139,7 @@ export default function ProactivitySection({
         <div className="grid grid-cols-2 gap-3">
           <label className="space-y-1">
             <span className="block text-[10px] text-ink-faint">主动问候最多</span>
-            <input
+            <Input
               type="number"
               min={1}
               max={20}
@@ -191,12 +152,11 @@ export default function ProactivitySection({
               onBlur={() => {
                 commitDailyLimit('heartbeat', heartbeatDraft)
               }}
-              className={INPUT_CLASS}
             />
           </label>
           <label className="space-y-1">
             <span className="block text-[10px] text-ink-faint">天气突变最多</span>
-            <input
+            <Input
               type="number"
               min={1}
               max={20}
@@ -209,7 +169,6 @@ export default function ProactivitySection({
               onBlur={() => {
                 commitDailyLimit('weather', weatherDraft)
               }}
-              className={INPUT_CLASS}
             />
           </label>
         </div>
@@ -219,13 +178,12 @@ export default function ProactivitySection({
         fieldId="proactivity-ignore"
         label="连续忽略降频"
         aside={
-          <ToggleSwitch
+          <Switch
             checked={proactive.ignoreDowngradeEnabled}
             label="开启连续忽略降频"
-            themeColor={themeColor}
-            onToggle={() => {
+            onChange={(next) => {
               updateProactive({
-                ignoreDowngradeEnabled: !proactive.ignoreDowngradeEnabled,
+                ignoreDowngradeEnabled: next,
               })
             }}
           />
@@ -252,13 +210,11 @@ export default function ProactivitySection({
         fieldId="proactivity-silence"
         label="立即静默"
         aside={
-          <ToggleSwitch
+          <Switch
             checked={silentMode}
             label="立即静默"
-            themeColor={themeColor}
-            onToggle={() => {
+            onChange={(next) => {
               useAppStore.getState().markActiveInteraction()
-              const next = !silentMode
               setSilentMode(next)
               pushOverlay({
                 id: 'silent-mode',

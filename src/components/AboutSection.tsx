@@ -4,7 +4,6 @@ import {
   FileText,
   FolderOpen,
   Info,
-  Loader2,
   RefreshCw,
   RotateCcw,
   Sparkles,
@@ -14,6 +13,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
+import { Button } from '@/components/ui'
 import { buildDiagnosticExportRequest } from '@/core/healthContext'
 import { pushOverlay } from '@/core/overlayQueue'
 import { applyUpdateEvent } from '@/core/updateStatus'
@@ -363,57 +363,50 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
         ) : null}
 
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={checking}
             disabled={checking || downloading || installing}
             onClick={() => {
               void handleCheck()
             }}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/70 bg-white/70 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-60"
+            icon={<RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />}
+            className="flex-1"
           >
-            {checking ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />
-            )}
             {checking ? '检查中…' : '检查更新'}
-          </button>
+          </Button>
 
           {updateStatus === 'available' ? (
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="sm"
+              loading={downloadInProgress}
               disabled={downloadInProgress || installing}
               onClick={() => {
                 void handleDownload()
               }}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white shadow-card transition-opacity disabled:cursor-not-allowed disabled:opacity-60"
-              style={{ backgroundColor: themeColor }}
+              icon={<Download className="h-3.5 w-3.5" strokeWidth={2} />}
+              className="flex-1"
             >
-              {downloadInProgress ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-              ) : (
-                <Download className="h-3.5 w-3.5" strokeWidth={2} />
-              )}
               {downloadInProgress ? '下载中…' : '下载更新'}
-            </button>
+            </Button>
           ) : null}
 
           {updateStatus === 'downloaded' ? (
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              size="sm"
+              loading={installing}
               disabled={installing}
               onClick={() => {
                 void handleInstall()
               }}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-card transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
+              icon={<RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />}
+              className="flex-1"
             >
-              {installing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-              ) : (
-                <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
-              )}
               重启并安装
-            </button>
+            </Button>
           ) : null}
         </div>
 
@@ -468,41 +461,38 @@ export default function AboutSection({ themeColor, active }: AboutSectionProps):
         )}
 
         <div className="flex flex-col gap-2 sm:flex-row">
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="sm"
+            loading={exporting}
             disabled={exporting}
             onClick={() => {
               void handleExport()
             }}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white shadow-card transition-opacity disabled:cursor-not-allowed disabled:opacity-60"
-            style={{ backgroundColor: themeColor }}
+            icon={<FileText className="h-3.5 w-3.5" strokeWidth={2} />}
+            className="flex-1"
           >
-            {exporting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-            ) : (
-              <FileText className="h-3.5 w-3.5" strokeWidth={2} />
-            )}
             {exporting ? '导出中…' : '导出诊断包'}
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => {
               void handleOpenDir('logs')
             }}
-            className="flex items-center justify-center gap-1.5 rounded-xl border border-white/70 bg-white/70 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white/90"
+            icon={<FolderOpen className="h-3.5 w-3.5" strokeWidth={2} />}
           >
-            <FolderOpen className="h-3.5 w-3.5" strokeWidth={2} />
             打开日志目录
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
             disabled={exporting || logs.length === 0}
             onClick={clearLogs}
-            className="flex items-center justify-center gap-1.5 rounded-xl border border-white/70 bg-white/70 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-60"
+            icon={<Trash2 className="h-3.5 w-3.5" strokeWidth={2} />}
           >
-            <Trash2 className="h-3.5 w-3.5" strokeWidth={2} />
             清空缓存
-          </button>
+          </Button>
         </div>
         </section>
       </HighlightField>

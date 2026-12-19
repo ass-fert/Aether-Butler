@@ -1,4 +1,4 @@
-import type { KeyboardEvent, ReactElement } from 'react'
+import type { FocusEventHandler, KeyboardEvent, ReactElement } from 'react'
 
 export interface SliderProps {
   value: number
@@ -10,6 +10,7 @@ export interface SliderProps {
   formatValue?: (value: number) => string
   disabled?: boolean
   id?: string
+  onBlur?: FocusEventHandler<HTMLInputElement>
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -31,6 +32,7 @@ export default function Slider({
   formatValue,
   disabled = false,
   id,
+  onBlur,
 }: SliderProps): ReactElement {
   const safeStep = Number.isFinite(step) && step > 0 ? step : 1
   const display = formatValue === undefined ? String(value) : formatValue(value)
@@ -75,6 +77,7 @@ export default function Slider({
           }
         }}
         onKeyDown={handleKeyDown}
+        onBlur={onBlur}
         className="h-1.5 min-w-0 flex-1 cursor-pointer appearance-none rounded-ui-pill bg-surface-muted accent-[color:var(--ui-accent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ui-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent disabled:cursor-not-allowed disabled:opacity-50 app-no-drag"
       />
       <output

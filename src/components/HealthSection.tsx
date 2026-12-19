@@ -10,6 +10,7 @@ import type { ReactElement } from 'react'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
 import { SettingsCard, SettingsSubCard } from '@/components/settings/SettingsUi'
 import type { SettingsSectionProps } from '@/components/settings/settingsTypes'
+import { Button } from '@/components/ui'
 import {
   buildDiagnosticExportRequest,
   collectHealthRendererContext,
@@ -171,7 +172,6 @@ const HEALTH_NOTICE_CLASS =
  * IPC/设置回调，不在这里自动修复、轮询或启动任何能力。
  */
 export default function HealthSection({
-  themeColor,
   active,
   onSelectTab,
 }: SettingsSectionProps): ReactElement {
@@ -403,35 +403,28 @@ export default function HealthSection({
               </p>
             </div>
             <HighlightField fieldId="health-export" className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={refreshing || loading}
                 disabled={loading || refreshing}
                 onClick={handleRefresh}
-                className="flex items-center justify-center gap-1.5 rounded-xl border border-white/70 bg-white/70 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-60"
+                icon={<RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />}
               >
-                {refreshing || loading ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />
-                )}
                 {refreshing ? '检查中…' : '重新检查'}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                loading={exporting}
                 disabled={exporting}
                 onClick={() => {
                   void handleExport()
                 }}
-                className="flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white shadow-card transition-opacity disabled:cursor-not-allowed disabled:opacity-60"
-                style={{ backgroundColor: themeColor }}
+                icon={<FileText className="h-3.5 w-3.5" strokeWidth={2} />}
               >
-                {exporting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-                ) : (
-                  <FileText className="h-3.5 w-3.5" strokeWidth={2} />
-                )}
                 {exporting ? '导出中…' : '导出诊断包'}
-              </button>
+              </Button>
             </HighlightField>
           </div>
 
@@ -461,16 +454,17 @@ export default function HealthSection({
             title="无法读取健康状态"
             description={error ?? '请稍后重试；如果问题持续，可导出一份诊断包排查。'}
           >
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               onClick={() => {
                 void refresh('initial')
               }}
-              className="flex w-fit items-center justify-center gap-1.5 rounded-xl border border-white/70 bg-white/70 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white/90"
+              icon={<RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />}
+              className="w-fit"
             >
-              <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />
               重试
-            </button>
+            </Button>
           </SettingsSubCard>
         ) : (
           <div className="space-y-3">
@@ -518,19 +512,18 @@ export default function HealthSection({
                           </div>
                         </div>
                         {action !== undefined ? (
-                          <button
-                            type="button"
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            loading={busy}
                             disabled={busyId !== null}
                             onClick={() => {
                               void handleAction(item)
                             }}
-                            className="flex shrink-0 items-center justify-center gap-1 self-start rounded-lg border border-white/80 bg-white/80 px-2.5 py-1.5 text-[10px] font-semibold text-ink-soft transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-50 sm:self-center"
+                            className="shrink-0 self-start sm:self-center"
                           >
-                            {busy ? (
-                              <Loader2 className="h-3 w-3 animate-spin" strokeWidth={2} />
-                            ) : null}
                             {REMEDIATION_LABEL[action]}
-                          </button>
+                          </Button>
                         ) : null}
                       </div>
                     )

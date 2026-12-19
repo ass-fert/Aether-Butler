@@ -1,6 +1,7 @@
 import { Check, ChevronDown, X } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
+import { Button, IconButton, Input } from '@/components/ui'
 
 /**
  * 可搜索的组合框。
@@ -211,9 +212,10 @@ export default function ActionCombobox({
   return (
     <div ref={containerRef} className={`relative min-w-0 ${className}`.trim()}>
       <div className="relative">
-        <input
+        <Input
           id={id}
           type="text"
+          controlSize="sm"
           role="combobox"
           aria-label={ariaLabel}
           aria-expanded={open}
@@ -240,13 +242,16 @@ export default function ActionCombobox({
             setOpen(false)
           }}
           onKeyDown={handleKeyDown}
-          className="w-full rounded-lg border border-white/70 bg-white/70 py-1.5 pl-2.5 pr-14 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/80 disabled:cursor-not-allowed disabled:opacity-50"
+          className="pr-[4.5rem]"
         />
         <div className="absolute right-1 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
           {allowClear && draft.length > 0 && !disabled ? (
-            <button
+            <IconButton
               type="button"
-              aria-label="清空"
+              label="清空"
+              icon={<X className="h-3 w-3" strokeWidth={2} />}
+              variant="ghost"
+              size="sm"
               onMouseDown={(event) => {
                 event.preventDefault()
               }}
@@ -254,14 +259,19 @@ export default function ActionCombobox({
                 commit('')
                 setOpen(false)
               }}
-              className="flex h-5 w-5 items-center justify-center rounded text-ink-faint transition-colors hover:bg-white/80 hover:text-ink-soft"
-            >
-              <X className="h-3 w-3" strokeWidth={2} />
-            </button>
+            />
           ) : null}
-          <button
+          <IconButton
             type="button"
-            aria-label={open ? '收起动作列表' : '展开动作列表'}
+            label={open ? '收起动作列表' : '展开动作列表'}
+            icon={
+              <ChevronDown
+                className={`h-3 w-3 transition-transform ${open ? 'rotate-180' : ''}`}
+                strokeWidth={2}
+              />
+            }
+            variant="ghost"
+            size="sm"
             tabIndex={-1}
             disabled={disabled}
             onMouseDown={(event) => {
@@ -270,13 +280,7 @@ export default function ActionCombobox({
             onClick={() => {
               setOpen((previous) => !previous)
             }}
-            className="flex h-5 w-5 items-center justify-center rounded text-ink-faint transition-colors hover:bg-white/80 hover:text-ink-soft disabled:opacity-40"
-          >
-            <ChevronDown
-              className={`h-3 w-3 transition-transform ${open ? 'rotate-180' : ''}`}
-              strokeWidth={2}
-            />
-          </button>
+          />
         </div>
       </div>
 
@@ -296,12 +300,14 @@ export default function ActionCombobox({
           {filteredOptions.map((option, index) => {
             const selected = option.value === value
             return (
-              <button
+              <Button
                 key={`${option.value}-${String(index)}`}
                 id={`${listboxId}-option-${String(index)}`}
                 type="button"
                 role="option"
                 aria-selected={selected}
+                variant="ghost"
+                size="sm"
                 onMouseDown={(event) => {
                   event.preventDefault()
                 }}
@@ -311,8 +317,10 @@ export default function ActionCombobox({
                 onClick={() => {
                   selectOption(option)
                 }}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] transition-colors ${
-                  highlighted === index ? 'bg-halo-50 text-ink' : 'text-ink-soft hover:bg-halo-50/70'
+                className={`w-full !justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                  highlighted === index
+                    ? '!bg-halo-50 !text-ink'
+                    : '!text-ink-soft hover:!bg-halo-50/70'
                 }`}
               >
                 <span className="min-w-0 truncate">
@@ -324,15 +332,17 @@ export default function ActionCombobox({
                 {selected ? (
                   <Check className="h-3 w-3 shrink-0 text-emerald-500" strokeWidth={2} />
                 ) : null}
-              </button>
+              </Button>
             )
           })}
 
           {showCustomValue ? (
-            <button
+            <Button
               type="button"
               role="option"
               aria-selected={false}
+              variant="ghost"
+              size="sm"
               onMouseDown={(event) => {
                 event.preventDefault()
               }}
@@ -340,11 +350,11 @@ export default function ActionCombobox({
                 commit(draftRef.current)
                 setOpen(false)
               }}
-              className="mt-0.5 flex w-full items-center gap-1.5 rounded-lg border border-dashed border-white/80 px-2.5 py-1.5 text-left text-[10px] text-ink-soft transition-colors hover:bg-halo-50/70"
+              className="mt-0.5 w-full !justify-start gap-1.5 rounded-lg border border-dashed !border-white/80 px-2.5 py-1.5 text-left text-[10px] !text-ink-soft transition-colors hover:!bg-halo-50/70"
             >
               使用自定义值：
               <span className="min-w-0 truncate font-mono text-ink">{draft.trim()}</span>
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : null}

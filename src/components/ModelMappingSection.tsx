@@ -1,6 +1,7 @@
-import { Download, Loader2, Play, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Download, Play, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ChangeEvent, ReactElement } from 'react'
+import { Button, IconButton, Input, Select, Switch } from '@/components/ui'
 import { HAND_GESTURE_LABELS } from '@/core/gestureTypes'
 import { DEFAULT_MODEL_URL } from '@/core/modelDefaults'
 import { useDebouncedField } from '@/hooks/useDebouncedValue'
@@ -12,7 +13,6 @@ import type { ComboboxOption } from './settings/ActionCombobox'
 import { HighlightField } from './settings/SettingsSearchContext'
 import {
   DebouncedRangeField,
-  INPUT_CLASS,
   LABEL_CLASS,
   SettingsSubCard,
 } from './settings/SettingsUi'
@@ -130,8 +130,9 @@ function DialogueEditor({ rowKey, dialogues, disabled, onCommit }: DialogueEdito
   })
 
   return (
-    <input
+    <Input
       type="text"
+      controlSize="sm"
       value={field.value}
       disabled={disabled}
       onChange={(event) => {
@@ -140,15 +141,11 @@ function DialogueEditor({ rowKey, dialogues, disabled, onCommit }: DialogueEdito
       onBlur={field.flush}
       placeholder="随机台词，用逗号分隔，例如：别捏耳朵，好痒"
       spellCheck={false}
-      className="w-full rounded-lg border border-white/70 bg-white/70 px-2 py-1.5 text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/80 disabled:cursor-not-allowed"
     />
   )
 }
 
-export default function ModelMappingSection({
-  themeColor,
-  active,
-}: SettingsSectionProps): ReactElement {
+export default function ModelMappingSection({ active }: SettingsSectionProps): ReactElement {
   const modelPath = useAppStore((state) => state.model.path)
   const motionMap = useAppStore((state) => state.model.motionMap)
   const expressionMap = useAppStore((state) => state.model.expressionMap)
@@ -332,23 +329,23 @@ export default function ModelMappingSection({
     updateModel({ expressionMap: { ...current, [intent]: value } })
   }
 
-  const handleInteractionToggle = (): void => {
-    updateModel({ enableInteraction: !enableInteraction })
+  const handleInteractionToggle = (next: boolean): void => {
+    updateModel({ enableInteraction: next })
   }
 
-  const handleRhythmToggle = (): void => {
+  const handleRhythmToggle = (next: boolean): void => {
     const current = useAppStore.getState().model.rhythm
-    updateModel({ rhythm: { ...current, enabled: !current.enabled } })
+    updateModel({ rhythm: { ...current, enabled: next } })
   }
 
-  const handleRhythmMicToggle = (): void => {
+  const handleRhythmMicToggle = (next: boolean): void => {
     const current = useAppStore.getState().model.rhythm
-    updateModel({ rhythm: { ...current, useMicrophone: !current.useMicrophone } })
+    updateModel({ rhythm: { ...current, useMicrophone: next } })
   }
 
-  const handleGestureToggle = (): void => {
+  const handleGestureToggle = (next: boolean): void => {
     const current = useAppStore.getState().model.gestures
-    updateModel({ gestures: { ...current, enabled: !current.enabled } })
+    updateModel({ gestures: { ...current, enabled: next } })
   }
 
   const handleGestureMotionChange = (key: string, value: string): void => {
@@ -491,24 +488,25 @@ export default function ModelMappingSection({
             <p className="text-[10px] text-ink-faint">
               {models.length > 0 ? `共 ${String(models.length)} 个模型` : '尚未发现模型'}
             </p>
-            <button
+            <IconButton
               type="button"
-              aria-label="刷新模型列表"
+              label="刷新模型列表"
+              tooltip="重新扫描模型目录"
               title="重新扫描模型目录"
               onClick={() => {
                 void refreshModels()
               }}
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/60 bg-white/60 text-ink-soft transition-colors hover:bg-white/90"
-            >
-              <RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />
-            </button>
+              icon={<RefreshCw className="h-3.5 w-3.5" strokeWidth={2} />}
+              variant="secondary"
+              size="sm"
+            />
           </div>
 
-          <select
+          <Select
             aria-label="选择模型"
             value={modelPath}
             onChange={handleModelChange}
-            className={`${INPUT_CLASS} cursor-pointer`}
+            className="cursor-pointer"
           >
             <option value="">内置默认模型</option>
             {models.map((entry) => (
@@ -520,30 +518,28 @@ export default function ModelMappingSection({
             {!currentModelListed && modelPath.trim().length > 0 ? (
               <option value={modelPath}>{modelPath}（清单外）</option>
             ) : null}
-          </select>
+          </Select>
 
-          <button
+          <Button
             type="button"
+            variant="primary"
+            size="sm"
+            loading={importing}
             disabled={importing}
+            icon={<Download className="h-3.5 w-3.5" strokeWidth={2} />}
             onClick={() => {
               void handleImport()
             }}
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white shadow-card transition-opacity disabled:opacity-60"
-            style={{ backgroundColor: themeColor }}
+            className="w-full"
           >
-            {importing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-            ) : (
-              <Download className="h-3.5 w-3.5" strokeWidth={2} />
-            )}
             {importing ? '导入中…' : '一键导入模型包（.zip / .rar）'}
-          </button>
+          </Button>
 
           <div className="space-y-1.5">
             <label htmlFor="settings-model-path" className={LABEL_CLASS}>
               手动路径（高级）
             </label>
-            <input
+            <Input
               id="settings-model-path"
               type="text"
               value={modelPathField.value}
@@ -560,7 +556,7 @@ export default function ModelMappingSection({
               }}
               placeholder={DEFAULT_MODEL_URL}
               spellCheck={false}
-              className={`${INPUT_CLASS} font-mono text-xs`}
+              className="font-mono text-xs"
             />
             <p className="text-[10px] leading-relaxed text-ink-faint">
               停止输入 300ms 后自动生效；路径错误时画布会显示红色提示，不会白屏。
@@ -629,17 +625,20 @@ export default function ModelMappingSection({
                       fallbackText="将回退 Idle"
                     />
                   </div>
-                  <button
+                  <IconButton
                     type="button"
-                    disabled={value.length === 0}
+                    label="用当前模型试播这个动作组"
+                    tooltip="用当前模型试播这个动作组"
                     title="用当前模型试播这个动作组"
+                    disabled={value.length === 0}
                     onClick={() => {
                       void handleTestMotion(value)
                     }}
-                    className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/60 bg-white/70 text-ink-soft transition-colors hover:bg-white/95 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Play className="h-3 w-3" strokeWidth={2} />
-                  </button>
+                    icon={<Play className="h-3 w-3" strokeWidth={2} />}
+                    variant="secondary"
+                    size="sm"
+                    className="mt-0.5 shrink-0"
+                  />
                 </div>
               )
             })}
@@ -687,17 +686,20 @@ export default function ModelMappingSection({
                       fallbackText="将跳过表情切换"
                     />
                   </div>
-                  <button
+                  <IconButton
                     type="button"
-                    disabled={value.length === 0}
+                    label="用当前模型试播这个表情"
+                    tooltip="用当前模型试播这个表情"
                     title="用当前模型试播这个表情"
+                    disabled={value.length === 0}
                     onClick={() => {
                       void handleTestExpression(value)
                     }}
-                    className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/60 bg-white/70 text-ink-soft transition-colors hover:bg-white/95 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Play className="h-3 w-3" strokeWidth={2} />
-                  </button>
+                    icon={<Play className="h-3 w-3" strokeWidth={2} />}
+                    variant="secondary"
+                    size="sm"
+                    className="mt-0.5 shrink-0"
+                  />
                 </div>
               )
             })}
@@ -722,23 +724,12 @@ export default function ModelMappingSection({
                     : '当前模型没有声明 HitAreas，运行时会降级为 Head / Body。'}
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={enableInteraction}
-              aria-label="开启点触互动"
-              onClick={handleInteractionToggle}
-              className={`relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition-colors ${
-                enableInteraction ? '' : 'bg-ink-faint/40'
-              }`}
-              style={enableInteraction ? { backgroundColor: themeColor } : undefined}
-            >
-              <span
-                className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                  enableInteraction ? 'translate-x-[22px]' : 'translate-x-0.5'
-                }`}
-              />
-            </button>
+            <Switch
+              checked={enableInteraction}
+              onChange={handleInteractionToggle}
+              label="开启点触互动"
+              className="mt-0.5"
+            />
           </div>
 
           <div
@@ -774,17 +765,19 @@ export default function ModelMappingSection({
                         ? `${String(config.dialogues.length)} 句台词`
                         : '未配置台词'}
                     </span>
-                    <button
+                    <IconButton
                       type="button"
-                      aria-label={`删除互动映射 ${key}`}
+                      label={`删除互动映射 ${key}`}
+                      tooltip="删除这条映射"
                       title="删除这条映射"
                       onClick={() => {
                         handleDeleteInteraction(key)
                       }}
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-rose-50 hover:text-rose-600"
-                    >
-                      <Trash2 className="h-3 w-3" strokeWidth={2} />
-                    </button>
+                      icon={<Trash2 className="h-3 w-3" strokeWidth={2} />}
+                      variant="ghost"
+                      size="sm"
+                      className="shrink-0"
+                    />
                   </div>
 
                   <div>
@@ -827,7 +820,7 @@ export default function ModelMappingSection({
           </div>
 
           <div className="grid gap-2 rounded-xl border border-dashed border-white/70 bg-white/30 p-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto]">
-            <input
+            <Input
               type="text"
               value={newInteractionKey}
               onChange={(event) => {
@@ -835,7 +828,7 @@ export default function ModelMappingSection({
               }}
               placeholder="触发键，例如 Head / LeftEar"
               spellCheck={false}
-              className="w-full rounded-lg border border-white/70 bg-white/70 px-2 py-1.5 font-mono text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/80"
+              className="font-mono text-xs"
             />
             <ActionCombobox
               value={newInteractionMotion}
@@ -845,15 +838,15 @@ export default function ModelMappingSection({
               ariaLabel="新互动映射的动作"
               placeholder="选择动作（可留空）"
             />
-            <button
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
+              icon={<Plus className="h-3 w-3" strokeWidth={2} />}
               onClick={handleAddInteraction}
-              className="flex items-center justify-center gap-1 rounded-lg px-3 py-1.5 text-[10px] font-semibold text-white shadow-card transition-opacity hover:opacity-90"
-              style={{ backgroundColor: themeColor }}
             >
-              <Plus className="h-3 w-3" strokeWidth={2} />
               添加映射
-            </button>
+            </Button>
           </div>
         </SettingsSubCard>
       </HighlightField>
@@ -871,23 +864,12 @@ export default function ModelMappingSection({
                 识别到手势后触发右侧动作；1.5 秒冷却防误触。未映射 / 动作不存在时回退 Idle。
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={gesturesEnabled}
-              aria-label="开启手势动作"
-              onClick={handleGestureToggle}
-              className={`relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition-colors ${
-                gesturesEnabled ? '' : 'bg-ink-faint/40'
-              }`}
-              style={gesturesEnabled ? { backgroundColor: themeColor } : undefined}
-            >
-              <span
-                className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                  gesturesEnabled ? 'translate-x-[22px]' : 'translate-x-0.5'
-                }`}
-              />
-            </button>
+            <Switch
+              checked={gesturesEnabled}
+              onChange={handleGestureToggle}
+              label="开启手势动作"
+              className="mt-0.5"
+            />
           </div>
 
           <div
@@ -935,35 +917,40 @@ export default function ModelMappingSection({
                       fallbackText="将回退 Idle"
                     />
                   </div>
-                  <button
+                  <IconButton
                     type="button"
-                    disabled={value.length === 0 || !gesturesEnabled}
+                    label="用当前模型试播这个动作组"
+                    tooltip="用当前模型试播这个动作组"
                     title="用当前模型试播这个动作组"
+                    disabled={value.length === 0 || !gesturesEnabled}
                     onClick={() => {
                       void handleTestMotion(value)
                     }}
-                    className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/60 bg-white/70 text-ink-soft transition-colors hover:bg-white/95 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Play className="h-3 w-3" strokeWidth={2} />
-                  </button>
-                  <button
+                    icon={<Play className="h-3 w-3" strokeWidth={2} />}
+                    variant="secondary"
+                    size="sm"
+                    className="mt-0.5 shrink-0"
+                  />
+                  <IconButton
                     type="button"
-                    aria-label={`删除手势映射 ${key}`}
+                    label={`删除手势映射 ${key}`}
+                    tooltip="删除这条映射"
                     title="删除这条映射"
                     onClick={() => {
                       handleDeleteGesture(key)
                     }}
-                    className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/60 bg-white/70 text-ink-faint transition-colors hover:bg-rose-50 hover:text-rose-600"
-                  >
-                    <Trash2 className="h-3 w-3" strokeWidth={2} />
-                  </button>
+                    icon={<Trash2 className="h-3 w-3" strokeWidth={2} />}
+                    variant="ghost"
+                    size="sm"
+                    className="mt-0.5 shrink-0"
+                  />
                 </div>
               )
             })}
           </div>
 
           <div className="grid gap-2 rounded-xl border border-dashed border-white/70 bg-white/30 p-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto]">
-            <input
+            <Input
               type="text"
               value={newGestureKey}
               onChange={(event) => {
@@ -971,7 +958,7 @@ export default function ModelMappingSection({
               }}
               placeholder="手势键，例如 Thumbs_Down"
               spellCheck={false}
-              className="w-full rounded-lg border border-white/70 bg-white/70 px-2 py-1.5 font-mono text-xs text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/80"
+              className="font-mono text-xs"
             />
             <ActionCombobox
               value={newGestureMotion}
@@ -981,15 +968,15 @@ export default function ModelMappingSection({
               ariaLabel="新手势映射的动作"
               placeholder="选择动作（可留空）"
             />
-            <button
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
+              icon={<Plus className="h-3 w-3" strokeWidth={2} />}
               onClick={handleAddGesture}
-              className="flex items-center justify-center gap-1 rounded-lg px-3 py-1.5 text-[10px] font-semibold text-white shadow-card transition-opacity hover:opacity-90"
-              style={{ backgroundColor: themeColor }}
             >
-              <Plus className="h-3 w-3" strokeWidth={2} />
               添加手势
-            </button>
+            </Button>
           </div>
 
           <p className="text-[10px] leading-relaxed text-ink-faint">
@@ -1011,23 +998,12 @@ export default function ModelMappingSection({
                 BPM 滑块停止拖动 300ms 后才写入，摆动幅度会平滑过渡。
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={rhythmEnabled}
-              aria-label="开启音乐律动"
-              onClick={handleRhythmToggle}
-              className={`relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition-colors ${
-                rhythmEnabled ? '' : 'bg-ink-faint/40'
-              }`}
-              style={rhythmEnabled ? { backgroundColor: themeColor } : undefined}
-            >
-              <span
-                className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                  rhythmEnabled ? 'translate-x-[22px]' : 'translate-x-0.5'
-                }`}
-              />
-            </button>
+            <Switch
+              checked={rhythmEnabled}
+              onChange={handleRhythmToggle}
+              label="开启音乐律动"
+              className="mt-0.5"
+            />
           </div>
 
           <div
@@ -1057,12 +1033,12 @@ export default function ModelMappingSection({
             />
 
             <label className="flex cursor-pointer items-start gap-2 text-[10px] leading-relaxed text-ink-soft">
-              <input
-                type="checkbox"
+              <Switch
                 checked={rhythmUseMicrophone}
                 disabled={!rhythmEnabled}
                 onChange={handleRhythmMicToggle}
-                className="mt-0.5 h-3.5 w-3.5 cursor-pointer accent-halo-600 disabled:cursor-not-allowed"
+                label="使用麦克风环境音调制摇摆幅度"
+                className="mt-0.5"
               />
               <span>
                 使用麦克风环境音调制摇摆幅度

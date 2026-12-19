@@ -12,6 +12,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
 import { DebouncedRangeField } from '@/components/settings/SettingsUi'
+import { Button, Switch } from '@/components/ui'
 import type { VoiceModelInspection } from '../../shared/ipc'
 import { isWebSpeechSupported } from '@/core/useWebSpeech'
 import { findVoiceModelPreset, VOICE_MODEL_PRESETS } from '@/core/voiceModel'
@@ -121,15 +122,16 @@ export default function VoiceSection({ themeColor }: VoiceSectionProps): ReactEl
               const meta = ENGINE_META[kind]
               const active = engine === kind
               return (
-                <button
+                <Button
                   key={kind}
-                  type="button"
+                  variant="ghost"
+                  align="start"
                   role="radio"
                   aria-checked={active}
                   onClick={() => {
                     handleEngineChange(kind)
                   }}
-                  className={`flex w-full items-start gap-3 rounded-2xl border p-3 text-left transition-colors ${
+                  className={`h-auto w-full gap-3 rounded-2xl p-3 text-left ${
                     active
                       ? 'border-transparent bg-white/90 shadow-card'
                       : 'border-white/60 bg-white/45 hover:bg-white/70'
@@ -153,7 +155,7 @@ export default function VoiceSection({ themeColor }: VoiceSectionProps): ReactEl
                       {meta.tagline}
                     </span>
                   </span>
-                </button>
+                </Button>
               )
             })}
           </div>
@@ -182,14 +184,15 @@ export default function VoiceSection({ themeColor }: VoiceSectionProps): ReactEl
               <p className="mt-1 select-text break-all rounded-lg bg-white/60 px-2 py-1 font-mono text-[10px] leading-relaxed text-rose-700/80">
                 {inspection.dir}
               </p>
-              <button
-                type="button"
+              <Button
+                variant="danger"
+                size="sm"
+                icon={<FolderOpen className="h-3.5 w-3.5" strokeWidth={2} />}
                 onClick={handleOpenModelDir}
-                className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow-card transition-colors hover:bg-rose-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
+                className="mt-2"
               >
-                <FolderOpen className="h-3.5 w-3.5" strokeWidth={2} />
                 打开模型文件夹
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -213,16 +216,17 @@ export default function VoiceSection({ themeColor }: VoiceSectionProps): ReactEl
                   {inspection?.dir ?? '读取中…'}
                 </p>
               </div>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={() => {
                   void inspect()
                 }}
                 disabled={checking}
-                className="shrink-0 rounded-md border border-white/70 bg-white/80 px-2 py-1 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+                className="shrink-0"
               >
                 {checking ? '检查中…' : '检查模型文件'}
-              </button>
+              </Button>
             </div>
 
           <p
@@ -244,33 +248,34 @@ export default function VoiceSection({ themeColor }: VoiceSectionProps): ReactEl
           ) : null}
 
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<FolderOpen className="h-3.5 w-3.5" strokeWidth={1.9} />}
               onClick={handleOpenModelDir}
-              className="flex items-center gap-1.5 rounded-lg border border-white/70 bg-white/80 px-2.5 py-1.5 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white"
             >
-              <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.9} />
               打开语音模型文件夹
-            </button>
+            </Button>
           </div>
 
             {inspection !== null && inspection.ready === false ? (
               <div className="space-y-1.5 border-t border-white/50 pt-2">
                 <p className="text-[10px] font-medium text-ink-soft">还没下载？点一下用浏览器打开：</p>
                 {VOICE_MODEL_PRESETS.map((item) => (
-                  <button
+                  <Button
                     key={item.id}
-                    type="button"
+                    variant="secondary"
+                    size="sm"
                     onClick={() => {
                       handleOpenDownload(item.url)
                     }}
-                    className="flex w-full items-center justify-between gap-2 rounded-lg border border-white/70 bg-white/70 px-2.5 py-1.5 text-left text-[10px] text-ink-soft transition-colors hover:bg-white"
+                    className="w-full justify-between"
                   >
                     <span className="min-w-0 truncate">
                       {item.label}（约 {String(item.sizeMB)} MB）
                     </span>
                     <ExternalLink className="h-3 w-3 shrink-0" strokeWidth={2} />
-                  </button>
+                  </Button>
                 ))}
                 {preset === null ? (
                   <p className="text-[10px] leading-relaxed text-ink-faint">
@@ -332,25 +337,13 @@ export default function VoiceSection({ themeColor }: VoiceSectionProps): ReactEl
               播报时检测到用户开口就立刻停下，两种引擎都生效
             </p>
           </div>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={bargeIn}
-            aria-label="开口即打断"
-            onClick={() => {
-              updateVoiceModel({ bargeIn: !bargeIn })
+          <Switch
+            checked={bargeIn}
+            label="开口即打断"
+            onChange={(next) => {
+              updateVoiceModel({ bargeIn: next })
             }}
-            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-              bargeIn ? '' : 'bg-ink-faint/40'
-            }`}
-            style={bargeIn ? { backgroundColor: themeColor } : undefined}
-          >
-            <span
-              className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                bargeIn ? 'translate-x-[22px]' : 'translate-x-0.5'
-              }`}
-            />
-          </button>
+          />
         </div>
       </HighlightField>
 

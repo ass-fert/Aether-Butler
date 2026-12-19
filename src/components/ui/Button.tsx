@@ -5,9 +5,10 @@ import Tooltip from './Tooltip'
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
 export type ButtonSize = 'sm' | 'md'
+export type ButtonAlign = 'center' | 'start'
 
 const BASE_CLASS =
-  'inline-flex items-center justify-center gap-1.5 rounded-ui-md border text-body font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ui-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent disabled:cursor-not-allowed disabled:opacity-50 app-no-drag select-none'
+  'inline-flex justify-center gap-1.5 rounded-ui-md border text-body font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--ui-accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-transparent disabled:cursor-not-allowed disabled:opacity-50 app-no-drag select-none'
 
 const VARIANT_CLASS: Record<ButtonVariant, string> = {
   primary:
@@ -25,9 +26,15 @@ const SIZE_CLASS: Record<ButtonSize, string> = {
   md: 'h-9 px-3 text-body',
 }
 
+const ALIGN_CLASS: Record<ButtonAlign, string> = {
+  center: 'items-center',
+  start: 'items-start',
+}
+
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant
   size?: ButtonSize
+  align?: ButtonAlign
   loading?: boolean
   icon?: ReactNode
 }
@@ -37,6 +44,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     {
       variant = 'secondary',
       size = 'md',
+      align = 'center',
       loading = false,
       icon,
       children,
@@ -53,7 +61,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         type={type}
         disabled={disabled || loading}
         aria-busy={loading || undefined}
-        className={`${BASE_CLASS} ${VARIANT_CLASS[variant]} ${SIZE_CLASS[size]} ${className}`.trim()}
+        className={`${BASE_CLASS} ${ALIGN_CLASS[align]} ${VARIANT_CLASS[variant]} ${SIZE_CLASS[size]} ${className}`.trim()}
         {...props}
       >
         {loading ? (
@@ -106,7 +114,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
         disabled={disabled || loading}
         aria-label={label}
         aria-busy={loading || undefined}
-        className={`${BASE_CLASS} ${VARIANT_CLASS[variant]} ${ICON_SIZE_CLASS[size]} ${className}`.trim()}
+        className={`${BASE_CLASS} ${ALIGN_CLASS.center} ${VARIANT_CLASS[variant]} ${ICON_SIZE_CLASS[size]} ${className}`.trim()}
         {...props}
       >
         {loading ? (

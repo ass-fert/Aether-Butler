@@ -1,8 +1,9 @@
-import { CloudLightning, CloudRain, CloudSun, Loader2, RefreshCw, Snowflake, Sun } from 'lucide-react'
+import { CloudLightning, CloudRain, CloudSun, RefreshCw, Snowflake, Sun } from 'lucide-react'
 import { useState } from 'react'
 import type { ReactElement } from 'react'
 import type { WeatherCondition } from '../../shared/ipc'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
+import { Button, Input, Switch } from '@/components/ui'
 import { applyWeatherResult } from '@/core/weatherState'
 import { useDebouncedField } from '@/hooks/useDebouncedValue'
 import { useAppStore } from '@/store/useAppStore'
@@ -11,10 +12,7 @@ export interface EnvironmentSectionProps {
   themeColor: string
 }
 
-const LABEL_CLASS = 'text-[11px] font-medium tracking-wider text-ink-soft'
-
-const INPUT_CLASS =
-  'w-full rounded-xl border border-white/70 bg-white/70 px-3 py-2.5 text-sm text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/80 disabled:cursor-not-allowed disabled:opacity-60'
+const LABEL_CLASS = 'text-caption font-medium tracking-wider text-muted'
 
 /** 每种天气在 UI 里的图标与短标签 */
 const WEATHER_META: Record<WeatherCondition, { label: string; icon: ReactElement }> = {
@@ -48,7 +46,7 @@ function formatTime(timestamp: number): string {
  * 只负责展示与写入 Zustand；真正的定时请求在 useWeather 里。
  * 「立即刷新」保留为手动入口：自动同步关闭、或刚改完城市不想等 700ms 时都能用。
  */
-export default function EnvironmentSection({ themeColor }: EnvironmentSectionProps): ReactElement {
+export default function EnvironmentSection(_props: EnvironmentSectionProps): ReactElement {
   const city = useAppStore((state) => state.environment.city)
   const autoWeather = useAppStore((state) => state.environment.autoWeather)
   const currentWeather = useAppStore((state) => state.environment.currentWeather)
@@ -66,12 +64,12 @@ export default function EnvironmentSection({ themeColor }: EnvironmentSectionPro
 
   const meta = WEATHER_META[currentWeather]
 
-  const handleAutoWeatherToggle = (): void => {
-    updateEnvironment({ autoWeather: !autoWeather })
+  const handleAutoWeatherToggle = (next: boolean): void => {
+    updateEnvironment({ autoWeather: next })
     setHint(
-      autoWeather
-        ? '已关闭自动同步，天气与粒子将保持当前状态'
-        : '已开启自动同步，每 30 分钟刷新一次',
+      next
+        ? '已开启自动同步，每 30 分钟刷新一次'
+        : '已关闭自动同步，天气与粒子将保持当前状态',
     )
   }
 
@@ -128,23 +126,11 @@ export default function EnvironmentSection({ themeColor }: EnvironmentSectionPro
                 每 30 分钟向主进程请求一次，失败自动降级为晴天
               </p>
             </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={autoWeather}
-              aria-label="自动天气同步"
-              onClick={handleAutoWeatherToggle}
-              className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-                autoWeather ? '' : 'bg-ink-faint/40'
-              }`}
-              style={autoWeather ? { backgroundColor: themeColor } : undefined}
-            >
-              <span
-                className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                  autoWeather ? 'translate-x-[22px]' : 'translate-x-0.5'
-                }`}
-              />
-            </button>
+            <Switch
+              checked={autoWeather}
+              onChange={handleAutoWeatherToggle}
+              label="自动天气同步"
+            />
           </div>
         </div>
       </HighlightField>
@@ -154,7 +140,7 @@ export default function EnvironmentSection({ themeColor }: EnvironmentSectionPro
           <label htmlFor="settings-weather-city" className={LABEL_CLASS}>
             所在城市
           </label>
-          <input
+          <Input
             id="settings-weather-city"
             type="text"
             value={cityField.value}
@@ -164,7 +150,6 @@ export default function EnvironmentSection({ themeColor }: EnvironmentSectionPro
             onBlur={handleCityBlur}
             placeholder="Beijing / 上海 / Tokyo"
             spellCheck={false}
-            className={INPUT_CLASS}
           />
           <p className="text-[10px] leading-relaxed text-ink-faint">
             支持中文或英文城市名；输入停止 300ms 后写入，天气请求自身再防抖 700ms。
@@ -189,21 +174,17 @@ export default function EnvironmentSection({ themeColor }: EnvironmentSectionPro
                 : '自动同步已关闭，可随时点「立即刷新」更新。'}
             </p>
           </div>
-          <button
-            type="button"
-            disabled={refreshing}
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={refreshing}
+            icon={<RefreshCw className="h-3 w-3" strokeWidth={2} />}
             onClick={() => {
               void handleRefresh()
             }}
-            className="flex shrink-0 items-center gap-1 rounded-lg border border-white/70 bg-white/70 px-2.5 py-1.5 text-[11px] font-medium text-ink-soft transition-colors hover:bg-white/95 disabled:opacity-60"
           >
-            {refreshing ? (
-              <Loader2 className="h-3 w-3 animate-spin" strokeWidth={2} />
-            ) : (
-              <RefreshCw className="h-3 w-3" strokeWidth={2} />
-            )}
             立即刷新
-          </button>
+          </Button>
         </div>
       </HighlightField>
 

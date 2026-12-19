@@ -1,6 +1,7 @@
 import { ImagePlus, Plus, Trash2, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import type { ChangeEvent, ReactElement } from 'react'
+import type { ReactElement } from 'react'
+import { Button, IconButton, Input, Select, Textarea } from '@/components/ui'
 import { useDebouncedField } from '@/hooks/useDebouncedValue'
 import {
   MAX_EMPTY_REPLY_FALLBACK_LENGTH,
@@ -16,9 +17,6 @@ export interface CharacterSectionProps {
 }
 
 const LABEL_CLASS = 'text-[11px] font-medium tracking-wider text-ink-soft'
-
-const INPUT_CLASS =
-  'w-full rounded-xl border border-white/70 bg-white/70 px-3 py-2.5 text-sm text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/80 disabled:cursor-not-allowed disabled:opacity-60'
 
 function createCharacterId(): string {
   return `char-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
@@ -59,7 +57,7 @@ function DebouncedTextField({
 
   if (multiline) {
     return (
-      <textarea
+      <Textarea
         id={id}
         value={field.value}
         onChange={(event) => {
@@ -69,13 +67,14 @@ function DebouncedTextField({
         rows={rows}
         placeholder={placeholder}
         spellCheck={spellCheck}
+        resize="none"
         className={className}
       />
     )
   }
 
   return (
-    <input
+    <Input
       id={id}
       type="text"
       value={field.value}
@@ -98,10 +97,7 @@ function DebouncedTextField({
  * 编辑当前角色时，store 会同步写回运行时 ai.prompt / model.path，
  * 所以不需要「保存」按钮；切换角色会立即重建模型。
  */
-export default function CharacterSection({
-  themeColor,
-  active,
-}: CharacterSectionProps): ReactElement {
+export default function CharacterSection({ active }: CharacterSectionProps): ReactElement {
   const characters = useAppStore((state) => state.characters)
   const currentCharacterId = useAppStore((state) => state.currentCharacterId)
   const aiPrompt = useAppStore((state) => state.ai.prompt)
@@ -187,15 +183,16 @@ export default function CharacterSection({
             每个角色拥有独立模型、头像、人设、空回复兜底句与 TTS 音色；切换后立即生效。
           </p>
         </div>
-        <button
+        <Button
           type="button"
+          variant="primary"
+          size="sm"
+          icon={<Plus className="h-3.5 w-3.5" strokeWidth={2} />}
           onClick={handleAdd}
-          className="flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white shadow-card transition-opacity hover:opacity-90"
-          style={{ backgroundColor: themeColor }}
+          className="shrink-0"
         >
-          <Plus className="h-3.5 w-3.5" strokeWidth={2} />
           添加角色
-        </button>
+        </Button>
       </div>
 
       {hint.length > 0 ? (
@@ -242,24 +239,28 @@ export default function CharacterSection({
                   当前
                 </span>
               ) : (
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
                   onClick={() => switchCharacter(id)}
-                  className="shrink-0 rounded-lg border border-white/70 bg-white/70 px-2 py-1 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white"
+                  className="shrink-0"
                 >
                   切换
-                </button>
+                </Button>
               )}
-              <button
+              <IconButton
                 type="button"
-                aria-label={`删除角色 ${profile.name}`}
+                label={`删除角色 ${profile.name}`}
+                tooltip="删除角色"
                 title="删除角色"
                 disabled={entries.length <= 1}
                 onClick={() => handleDelete(id, profile.name)}
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/60 bg-white/60 text-ink-faint transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Trash2 className="h-3 w-3" strokeWidth={2} />
-              </button>
+                icon={<Trash2 className="h-3 w-3" strokeWidth={2} />}
+                variant="ghost"
+                size="sm"
+                className="shrink-0"
+              />
             </div>
 
             <div className="space-y-1.5">
@@ -274,7 +275,7 @@ export default function CharacterSection({
                 }}
                 placeholder="例如：小春"
                 maxLength={40}
-                className={INPUT_CLASS}
+                className=""
               />
             </div>
 
@@ -289,7 +290,7 @@ export default function CharacterSection({
                   updateCharacter(id, { modelPath: next })
                 }}
                 placeholder="/models/Blue cat/Blue cat.model3.json（留空用默认）"
-                className={`${INPUT_CLASS} font-mono text-xs`}
+                className="font-mono text-xs"
               />
             </div>
 
@@ -305,18 +306,20 @@ export default function CharacterSection({
                     updateCharacter(id, { avatar: next })
                   }}
                   placeholder="图片 URL 或 app:// 本地路径"
-                  className={`${INPUT_CLASS} min-w-0 flex-1 font-mono text-xs`}
+                  className="min-w-0 flex-1 font-mono text-xs"
                 />
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
+                  icon={<ImagePlus className="h-3.5 w-3.5" strokeWidth={2} />}
                   onClick={() => {
                     void handlePickAvatar(id)
                   }}
-                  className="flex shrink-0 items-center gap-1 rounded-xl border border-white/70 bg-white/70 px-2.5 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white/95"
+                  className="shrink-0"
                 >
-                  <ImagePlus className="h-3.5 w-3.5" strokeWidth={2} />
                   选择
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -324,13 +327,13 @@ export default function CharacterSection({
               <label htmlFor={`character-voice-${id}`} className={LABEL_CLASS}>
                 TTS 音色
               </label>
-              <select
+              <Select
                 id={`character-voice-${id}`}
                 value={profile.voiceId}
-                onChange={(event: ChangeEvent<HTMLSelectElement>) => {
+                onChange={(event) => {
                   updateCharacter(id, { voiceId: event.target.value })
                 }}
-                className={`${INPUT_CLASS} cursor-pointer text-xs`}
+                className="cursor-pointer text-xs"
               >
                 <option value="">自动选择（推荐中文音色）</option>
                 {voices.map((voice) => (
@@ -341,7 +344,7 @@ export default function CharacterSection({
                 {profile.voiceId.length > 0 && !voiceKnown ? (
                   <option value={profile.voiceId}>{profile.voiceId}（当前不可用）</option>
                 ) : null}
-              </select>
+              </Select>
             </div>
 
             <div className="space-y-1.5">
@@ -358,7 +361,7 @@ export default function CharacterSection({
                 maxLength={8_000}
                 multiline
                 rows={5}
-                className={`${INPUT_CLASS} resize-none leading-relaxed`}
+                className="leading-relaxed"
               />
             </div>
 
@@ -374,7 +377,7 @@ export default function CharacterSection({
                 }}
                 placeholder={`留空自动生成：${buildDefaultEmptyReplyFallback(profile.name)}`}
                 maxLength={MAX_EMPTY_REPLY_FALLBACK_LENGTH}
-                className={INPUT_CLASS}
+                className=""
               />
               <p className="text-[10px] leading-relaxed text-ink-faint">
                 AI 返回空文本且没有有效动作时使用；留空则按角色名自动生成（最多 40 字）。

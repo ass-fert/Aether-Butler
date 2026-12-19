@@ -1,6 +1,7 @@
-import { Loader2, RotateCcw, ShieldCheck, Trash2 } from 'lucide-react'
+import { RotateCcw, ShieldCheck, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
+import { Button, IconButton, Input, Slider, Textarea } from '@/components/ui'
 import { useDebouncedField } from '@/hooks/useDebouncedValue'
 import {
   clearAiApiKey,
@@ -10,7 +11,7 @@ import {
 } from '@/core/aiKeyService'
 import { readLegacyAiKey } from '@/core/aiKeyMigration'
 import { useAppStore } from '@/store/useAppStore'
-import { INPUT_CLASS, SettingField, SettingsSubCard } from '../SettingsUi'
+import { SettingField, SettingsSubCard } from '../SettingsUi'
 import type { SettingsSectionProps } from '../settingsTypes'
 
 const DEFAULT_TEMPERATURE = 0.7
@@ -160,7 +161,7 @@ export default function AiEngineSection(_props: SettingsSectionProps): ReactElem
           htmlFor="settings-base-url"
           hint="填根地址，不要带 /v1（代码会自动补 /v1/chat/completions）"
         >
-          <input
+          <Input
             id="settings-base-url"
             type="text"
             value={baseUrlField.value}
@@ -177,7 +178,6 @@ export default function AiEngineSection(_props: SettingsSectionProps): ReactElem
             }}
             placeholder="https://api.deepseek.com"
             spellCheck={false}
-            className={INPUT_CLASS}
           />
         </SettingField>
 
@@ -197,7 +197,7 @@ export default function AiEngineSection(_props: SettingsSectionProps): ReactElem
             </div>
 
             <div className="flex items-end gap-2">
-              <input
+              <Input
                 id="settings-api-key"
                 type="password"
                 value={keyDraft}
@@ -208,57 +208,52 @@ export default function AiEngineSection(_props: SettingsSectionProps): ReactElem
                 spellCheck={false}
                 autoComplete="new-password"
                 disabled={keyBusy !== null}
-                className={`${INPUT_CLASS} min-w-0 flex-1 font-mono`}
+                className="min-w-0 flex-1 font-mono"
               />
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="md"
+                loading={keyBusy === 'save'}
                 disabled={keyBusy !== null || keyDraft.trim().length === 0}
                 onClick={() => {
                   void handleSaveKey()
                 }}
-                className="flex h-[42px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-halo-600 px-4 text-xs font-semibold text-white shadow-card transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                className="shrink-0"
               >
-                {keyBusy === 'save' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-                ) : null}
                 保存
-              </button>
+              </Button>
             </div>
 
             {configured ? (
-              <button
-                type="button"
+              <Button
+                variant="danger"
+                size="sm"
+                loading={keyBusy === 'clear'}
                 disabled={keyBusy !== null}
                 onClick={() => {
                   void handleClearKey()
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white/70 px-2.5 py-1.5 text-[11px] font-medium text-rose-600 transition-colors hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-60"
+                icon={<Trash2 className="h-3 w-3" strokeWidth={2} />}
               >
-                {keyBusy === 'clear' ? (
-                  <Loader2 className="h-3 w-3 animate-spin" strokeWidth={2} />
-                ) : (
-                  <Trash2 className="h-3 w-3" strokeWidth={2} />
-                )}
                 清除 Key
-              </button>
+              </Button>
             ) : null}
 
             {legacyPending ? (
               <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] leading-relaxed text-amber-700">
                 <p>检测到旧版 API Key 待迁移，当前暂存在本机独立键中。</p>
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={keyBusy === 'legacy'}
                   disabled={keyBusy !== null}
                   onClick={() => {
                     void handleRetryLegacyImport()
                   }}
-                  className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-amber-300 bg-white/80 px-2 py-1 text-[11px] font-medium text-amber-700 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-60"
+                  className="mt-1.5"
                 >
-                  {keyBusy === 'legacy' ? (
-                    <Loader2 className="h-3 w-3 animate-spin" strokeWidth={2} />
-                  ) : null}
                   重试导入
-                </button>
+                </Button>
               </div>
             ) : null}
 
@@ -284,7 +279,7 @@ export default function AiEngineSection(_props: SettingsSectionProps): ReactElem
           htmlFor="settings-model"
           hint="例如 deepseek-chat / deepseek-reasoner"
         >
-          <input
+          <Input
             id="settings-model"
             type="text"
             value={modelField.value}
@@ -301,7 +296,6 @@ export default function AiEngineSection(_props: SettingsSectionProps): ReactElem
             }}
             placeholder="deepseek-chat"
             spellCheck={false}
-            className={INPUT_CLASS}
           />
         </SettingField>
       </SettingsSubCard>
@@ -316,37 +310,28 @@ export default function AiEngineSection(_props: SettingsSectionProps): ReactElem
           htmlFor="settings-temperature"
           hint="拖到松手 300ms 后才写入持久化，拖动过程不会触发 localStorage 高频写入。"
           aside={
-            <div className="flex items-center gap-2">
-              <span className="font-mono text-[11px] text-ink-soft">
-                {temperatureField.value.toFixed(1)}
-              </span>
-              <button
-                type="button"
-                aria-label="恢复默认温度"
-                title="恢复默认 0.7"
-                onClick={handleResetTemperature}
-                className="flex h-6 w-6 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-white/70 hover:text-ink-soft"
-              >
-                <RotateCcw className="h-3 w-3" strokeWidth={2} />
-              </button>
-            </div>
+            <IconButton
+              label="恢复默认温度"
+              tooltip="恢复默认 0.7"
+              title="恢复默认 0.7"
+              size="sm"
+              onClick={handleResetTemperature}
+              icon={<RotateCcw className="h-3 w-3" strokeWidth={2} />}
+            />
           }
         >
-          <input
+          <Slider
             id="settings-temperature"
-            type="range"
+            value={temperatureField.value}
             min={0}
             max={1.5}
             step={0.1}
-            value={temperatureField.value}
-            onChange={(event) => {
-              const next = Number(event.target.value)
-              if (Number.isFinite(next)) {
-                temperatureField.setValue(next)
-              }
+            label="温度"
+            formatValue={(value) => value.toFixed(1)}
+            onChange={(next) => {
+              temperatureField.setValue(next)
             }}
             onBlur={temperatureField.flush}
-            className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-halo-200 accent-halo-600"
           />
         </SettingField>
       </SettingsSubCard>
@@ -356,7 +341,7 @@ export default function AiEngineSection(_props: SettingsSectionProps): ReactElem
         description="只写性格与说话方式；JSON 输出协议由程序自动追加，无需你维护。"
       >
         <SettingField fieldId="ai-prompt" label="系统人设" htmlFor="settings-prompt">
-          <textarea
+          <Textarea
             id="settings-prompt"
             value={promptField.value}
             onChange={(event) => {
@@ -365,7 +350,8 @@ export default function AiEngineSection(_props: SettingsSectionProps): ReactElem
             onBlur={promptField.flush}
             rows={6}
             placeholder="你是主人的 AI 管家…"
-            className={`${INPUT_CLASS} resize-none leading-relaxed`}
+            resize="none"
+            className="leading-relaxed"
           />
         </SettingField>
       </SettingsSubCard>

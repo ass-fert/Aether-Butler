@@ -1,14 +1,14 @@
-import { Camera, Image as ImageIcon, Loader2, MousePointer2, RotateCcw } from 'lucide-react'
+import { Camera, Image as ImageIcon, MousePointer2, RotateCcw } from 'lucide-react'
 import { useState } from 'react'
 import type { ChangeEvent, ReactElement } from 'react'
 import { particleEffectForWeather } from '@/core/weatherState'
 import { useDebouncedField } from '@/hooks/useDebouncedValue'
 import { useAppStore } from '@/store/useAppStore'
 import type { BackgroundType, ParticleLayer, ParticleType, RenderMode } from '@/store/useAppStore'
+import { Button, Input, Select } from '@/components/ui'
 import { HighlightField } from '../SettingsSearchContext'
 import {
   DebouncedRangeField,
-  INPUT_CLASS,
   SettingField,
   SettingsSubCard,
   SettingsToggle,
@@ -171,6 +171,7 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
           label="当前模式"
           hint="Live2D 适合立绘模型；3D 模式加载 VRM / glTF，显存占用更高。"
         >
+          {/* 渲染模式没有对应的 UI 基元，保留原生 radio 卡片以维持分组选择语义 */}
           <div role="radiogroup" aria-label="渲染引擎" className="grid grid-cols-2 gap-2">
             {(
               [
@@ -225,7 +226,7 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
               htmlFor="settings-model3d-path"
               hint="默认 /models3d/avatar.vrm；也可以填 app:// 或 http(s) 直链。停止输入 300ms 后生效；路径错误时 3D 画布会显示红色提示，不会白屏。"
             >
-              <input
+              <Input
                 id="settings-model3d-path"
                 type="text"
                 value={model3DPathField.value}
@@ -235,7 +236,7 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
                 onBlur={model3DPathField.flush}
                 placeholder="/models3d/avatar.vrm"
                 spellCheck={false}
-                className={`${INPUT_CLASS} font-mono text-xs`}
+                className="font-mono text-xs"
               />
             </SettingField>
 
@@ -245,7 +246,7 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
               htmlFor="settings-model3d-anim-path"
               hint="Idle 为程序化呼吸动作；这里配置 Happy / TapHead 使用的 Mixamo FBX。"
             >
-              <input
+              <Input
                 id="settings-model3d-anim-path"
                 type="text"
                 value={model3DAnimPathField.value}
@@ -255,29 +256,31 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
                 onBlur={model3DAnimPathField.flush}
                 placeholder="/models3d/anims/left-block.fbx"
                 spellCheck={false}
-                className={`${INPUT_CLASS} font-mono text-xs`}
+                className="font-mono text-xs"
               />
             </SettingField>
 
             <div className="flex gap-2">
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={() => {
                   void window.play3DMotion?.('Idle')
                 }}
-                className="flex-1 rounded-lg border border-white/70 bg-white/70 px-2 py-1.5 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white/90"
+                className="flex-1"
               >
                 测试待机 Idle
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={() => {
                   void window.play3DMotion?.('Happy')
                 }}
-                className="flex-1 rounded-lg border border-white/70 bg-white/70 px-2 py-1.5 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white/90"
+                className="flex-1"
               >
                 测试动作 Happy
-              </button>
+              </Button>
             </div>
           </>
         ) : null}
@@ -309,6 +312,7 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
           hint="影响按钮、气泡、光晕与导航高亮；取色器拖动同样有 300ms 防抖。"
         >
           <div className="flex items-center gap-3">
+            {/* 取色器依赖原生 color input，UI 基元不提供该控件 */}
             <input
               id="settings-theme-color"
               type="color"
@@ -426,16 +430,16 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
       <HighlightField fieldId="visual-background">
         <SettingsSubCard title="背景与媒体">
           <SettingField label="背景类型" htmlFor="settings-background-type">
-            <select
+            <Select
               id="settings-background-type"
               value={backgroundType}
               onChange={handleBackgroundTypeChange}
-              className={`${INPUT_CLASS} cursor-pointer`}
+              className="cursor-pointer"
             >
               <option value="image">图片</option>
               <option value="video">视频</option>
               <option value="none">纯色 / 渐变</option>
-            </select>
+            </Select>
           </SettingField>
 
           <SettingField
@@ -443,7 +447,7 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
             htmlFor="settings-background-image"
             hint="可粘贴网络图片/视频 URL；本地文件请用下面的按钮选择（走 app:// 协议，不需要 base64）"
           >
-            <input
+            <Input
               id="settings-background-image"
               type="text"
               value={backgroundImageField.value}
@@ -453,35 +457,29 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
               onBlur={backgroundImageField.flush}
               placeholder="https://example.com/bg.jpg"
               spellCheck={false}
-              className={`${INPUT_CLASS} font-mono text-xs`}
+              className="font-mono text-xs"
             />
           </SettingField>
 
           <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={pickingMedia}
+            <Button
+              variant="primary"
+              loading={pickingMedia}
+              icon={<ImageIcon className="h-3.5 w-3.5" strokeWidth={2} />}
               onClick={() => {
                 void handlePickMedia()
               }}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white shadow-card transition-opacity disabled:opacity-60"
-              style={{ backgroundColor: safeThemeColor }}
+              className="flex-1"
             >
-              {pickingMedia ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
-              ) : (
-                <ImageIcon className="h-3.5 w-3.5" strokeWidth={2} />
-              )}
               选择本地背景
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="secondary"
+              icon={<RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />}
               onClick={handleClearBackground}
-              className="flex items-center justify-center gap-1.5 rounded-xl border border-white/70 bg-white/70 px-3 py-2 text-xs font-semibold text-ink-soft transition-colors hover:bg-white/90"
             >
-              <RotateCcw className="h-3.5 w-3.5" strokeWidth={2} />
               清空
-            </button>
+            </Button>
           </div>
 
           {backgroundHint.length > 0 ? (
@@ -499,18 +497,18 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
             htmlFor="settings-particle"
             hint="手动修改类型后会锁定粒子，天气变化只弹建议，不再直接覆盖。"
           >
-            <select
+            <Select
               id="settings-particle"
               value={particleType}
               onChange={handleParticleTypeChange}
-              className={`${INPUT_CLASS} cursor-pointer`}
+              className="cursor-pointer"
             >
               {PARTICLE_TYPES.map((type) => (
                 <option key={type} value={type}>
                   {PARTICLE_LABELS[type]}
                 </option>
               ))}
-            </select>
+            </Select>
           </SettingField>
 
           <DebouncedRangeField
@@ -553,15 +551,15 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
           />
 
           <SettingField label="粒子图层" htmlFor="settings-particle-layer">
-            <select
+            <Select
               id="settings-particle-layer"
               value={particleLayer}
               onChange={handleParticleLayerChange}
-              className={`${INPUT_CLASS} cursor-pointer`}
+              className="cursor-pointer"
             >
               <option value="background">背景层（模型后方）</option>
               <option value="foreground">前景层（模型前方）</option>
-            </select>
+            </Select>
           </SettingField>
 
           <div className="rounded-xl bg-white/55 px-3 py-2.5">
@@ -573,13 +571,14 @@ export default function VisualSection(_props: SettingsSectionProps): ReactElemen
                 <p className="text-[10px] leading-relaxed text-ink-soft">
                   已手动锁定类型，天气变化只提示。
                 </p>
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="sm"
                   onClick={handleFollowWeather}
-                  className="shrink-0 rounded-md border border-white/70 bg-white/80 px-2 py-1 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white"
+                  className="shrink-0"
                 >
                   跟随天气
-                </button>
+                </Button>
               </div>
             ) : (
               <p className="mt-1 text-[10px] leading-relaxed text-ink-faint">当前跟随天气自动切换。</p>

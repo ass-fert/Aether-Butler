@@ -133,7 +133,8 @@ export default function Tooltip({
     if (!open) {
       return
     }
-    const trigger = triggerRef.current
+    const anchor = triggerRef.current?.firstElementChild
+    const trigger = anchor instanceof HTMLElement ? anchor : triggerRef.current
     if (trigger === null) {
       return
     }
@@ -161,7 +162,7 @@ export default function Tooltip({
     <span
       ref={triggerRef}
       data-tooltip-trigger="true"
-      className="inline-flex"
+      className="contents"
       onMouseEnter={() => {
         hoveredRef.current = true
         scheduleShow()

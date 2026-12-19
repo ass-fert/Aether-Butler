@@ -1,11 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { ReactElement } from 'react'
-import {
-  INPUT_CLASS,
-  SettingField,
-  SettingsCard,
-} from '@/components/settings/SettingsUi'
+import { SettingField, SettingsCard } from '@/components/settings/SettingsUi'
 import type { SettingsSectionProps } from '@/components/settings/settingsTypes'
+import { Button, Input, Switch } from '@/components/ui'
 import { useAppStore } from '@/store/useAppStore'
 import type {
   DesktopApplyResult,
@@ -21,44 +18,7 @@ function sameDesktopSettings(a: DesktopSettings, b: DesktopSettings): boolean {
   )
 }
 
-function ToggleSwitch({
-  checked,
-  label,
-  themeColor,
-  disabled = false,
-  onToggle,
-}: {
-  checked: boolean
-  label: string
-  themeColor: string
-  disabled?: boolean
-  onToggle: () => void
-}): ReactElement {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={onToggle}
-      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-        checked ? '' : 'bg-ink-faint/40'
-      }`}
-      style={checked ? { backgroundColor: themeColor } : undefined}
-    >
-      <span
-        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-          checked ? 'translate-x-[22px]' : 'translate-x-0.5'
-        }`}
-      />
-    </button>
-  )
-}
-
-export default function DesktopSection({
-  themeColor,
-}: SettingsSectionProps): ReactElement {
+export default function DesktopSection(_props: SettingsSectionProps): ReactElement {
   const desktop = useAppStore((state) => state.desktop)
   const updateDesktop = useAppStore((state) => state.updateDesktop)
   const [shortcutDraft, setShortcutDraft] = useState<string>(
@@ -160,7 +120,7 @@ export default function DesktopSection({
         hint="输入 Electron accelerator，例如 Alt+Space / Control+Alt+K。格式非法会回落 Alt+Space；被系统或其他应用占用时保留旧绑定并显示错误。"
       >
         <div className="flex flex-wrap items-center gap-2">
-          <input
+          <Input
             type="text"
             value={shortcutDraft}
             onChange={(event) => {
@@ -175,17 +135,15 @@ export default function DesktopSection({
             aria-label="快捷输入快捷键"
             spellCheck={false}
             autoComplete="off"
-            className={`${INPUT_CLASS} min-w-0 flex-1`}
+            className="min-w-0 flex-1"
           />
-          <button
-            type="button"
+          <Button
+            variant="primary"
             disabled={busy}
             onClick={applyShortcut}
-            className="rounded-xl px-3 py-2.5 text-xs font-semibold text-white shadow-card transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-            style={{ backgroundColor: themeColor }}
           >
             保存快捷键
-          </button>
+          </Button>
         </div>
         <p className="text-[10px] leading-relaxed text-ink-faint">
           {shortcutRegistered === null
@@ -205,14 +163,13 @@ export default function DesktopSection({
         fieldId="desktop-close-to-tray"
         label="关闭到托盘"
         aside={
-          <ToggleSwitch
+          <Switch
             checked={desktop.closeToTray}
             label="关闭到托盘"
-            themeColor={themeColor}
             disabled={busy}
-            onToggle={() => {
+            onChange={(next) => {
               const current = useAppStore.getState().desktop
-              void apply({ ...current, closeToTray: !current.closeToTray })
+              void apply({ ...current, closeToTray: next })
             }}
           />
         }
@@ -234,14 +191,13 @@ export default function DesktopSection({
         fieldId="desktop-autostart"
         label="开机自启"
         aside={
-          <ToggleSwitch
+          <Switch
             checked={desktop.launchAtLogin}
             label="开机自启"
-            themeColor={themeColor}
             disabled={busy || !supportsAutostart}
-            onToggle={() => {
+            onChange={(next) => {
               const current = useAppStore.getState().desktop
-              void apply({ ...current, launchAtLogin: !current.launchAtLogin })
+              void apply({ ...current, launchAtLogin: next })
             }}
           />
         }
