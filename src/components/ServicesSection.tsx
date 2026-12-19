@@ -5,6 +5,7 @@ import type { MailResult, MqttStatus, SmtpConfig } from '../../shared/ipc'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
 import { Button, Input, Switch } from '@/components/ui'
 import { showToast as enqueueToast } from '@/core/toastQueue'
+import RelaySection from '@/components/settings/sections/RelaySection'
 
 export interface ServicesSectionProps {
   themeColor: string
@@ -452,6 +453,7 @@ export default function ServicesSection({ active }: ServicesSectionProps): React
         </section>
       </HighlightField>
 
+      <RelaySection active={active} />
     </div>
   )
 }

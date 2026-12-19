@@ -5,6 +5,7 @@ import {
   filterReminders,
   filterTasks,
   formatLocalDateTime,
+  getRecordSourceLabel,
   getReminderStatusKind,
   groupScheduleEvents,
   normalizeReminderRecords,
@@ -55,6 +56,13 @@ function reminder(overrides: Partial<ReminderRecord> = {}): ReminderRecord {
 }
 
 describe('taskCards 纯逻辑', () => {
+  it('relay 来源标签为「中继」，且任务记录保留 relay 来源', () => {
+    expect(getRecordSourceLabel('relay')).toBe('中继')
+    expect(normalizeTaskRecords([task({ source: 'relay' })])[0]).toMatchObject({
+      source: 'relay',
+    })
+  })
+
   it('normalizes tolerant task/reminder payloads and skips invalid records', () => {
     const tasks = normalizeTaskRecords([
       { id: 2, title: '极简任务', startTime: '09:00', status: 'pending' },

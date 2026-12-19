@@ -291,6 +291,25 @@ describe('update_task', () => {
   })
 })
 
+describe('relay 来源', () => {
+  it('任务与提醒都接受并保留 source=relay', () => {
+    const task = addTask({
+      title: '中继待办',
+      source: 'relay',
+    })
+    expect(task.source).toBe('relay')
+
+    const reminder = runDbOperation('add_reminder', {
+      id: 'relay-reminder-1',
+      title: '中继提醒',
+      dueAt: Date.now() + 60_000,
+      source: 'relay',
+    })
+    expect(reminder.ok).toBe(true)
+    expect(reminder.data).toMatchObject({ source: 'relay' })
+  })
+})
+
 describe('complete_task / reopen_task / delete_task', () => {
   it('is idempotent, keeps status transitions and rejects invalid ids', () => {
     const added = addTask({ title: '买牛奶' })

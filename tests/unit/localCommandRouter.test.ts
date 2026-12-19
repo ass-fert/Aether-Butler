@@ -241,8 +241,8 @@ describe('本地优先指令路由：防误触', () => {
     expect(parseLocalCommand('提醒他明天来', ctx())).toBeNull()
   })
 
-  it('来源透传（lan / clipboard / voice / plugin）', () => {
-    for (const source of ['lan', 'clipboard', 'voice', 'plugin'] as const) {
+  it('来源透传（lan / relay / clipboard / voice / plugin）', () => {
+    for (const source of ['lan', 'relay', 'clipboard', 'voice', 'plugin'] as const) {
       expect(parseLocalCommand('安静', ctx({ source }))).toMatchObject({
         kind: 'set_silent',
         source,

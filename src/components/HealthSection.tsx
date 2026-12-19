@@ -45,7 +45,7 @@ const HEALTH_GROUPS: readonly HealthGroup[] = [
   {
     id: 'services',
     title: '服务与扩展',
-    ids: ['ai', 'lan', 'mqtt', 'smtp', 'reminders', 'updater', 'plugins'],
+    ids: ['ai', 'lan', 'mqtt', 'smtp', 'relay', 'reminders', 'updater', 'plugins'],
   },
 ]
 
@@ -320,6 +320,16 @@ export default function HealthSection({
                 } catch (retryError: unknown) {
                   setNotice({ text: `本地记忆重试失败：${toMessage(retryError)}` })
                 }
+              }
+            }
+            if (item.id === 'relay') {
+              try {
+                const connected = await window.electronAPI.connectRelay()
+                if (!connected.ok) {
+                  setNotice({ text: connected.message })
+                }
+              } catch (retryError: unknown) {
+                setNotice({ text: `中继重试失败：${toMessage(retryError)}` })
               }
             }
             await refresh('manual')

@@ -17,6 +17,7 @@ import { useAppStore } from '@/store/useAppStore'
 import type { BackgroundType } from '@/store/useAppStore'
 import type { ButlerApi, HeartbeatTrigger, LanMessageEnvelope } from '../../shared/ipc'
 import type { AssistantSpeakMode } from './useChatPipeline'
+import type { RemoteReplyRoute } from '@/core/relayReply'
 
 /**
  * 系统集成层（Sprint 1.0 重构）。
@@ -39,6 +40,7 @@ export interface SystemIntegrationOptions {
     text: string,
     source: 'text' | 'voice',
     provenance?: UntrustedSource,
+    replyRoute?: RemoteReplyRoute,
   ) => Promise<void>
   backgroundType: BackgroundType
   backgroundImage: string
@@ -438,7 +440,9 @@ export function useSystemIntegration(
 
     return bridge.onLanMessage((envelope: LanMessageEnvelope) => {
       if (envelope.message.type === 'chat') {
-        void submitUserInputRef.current(envelope.message.text, 'text', 'lan')
+        void submitUserInputRef.current(envelope.message.text, 'text', 'lan', {
+          source: 'lan',
+        })
         return
       }
       if (envelope.message.type === 'motion') {
@@ -462,6 +466,54 @@ export function useSystemIntegration(
             )
           })
       }
+    })
+  }, [])
+
+  // 中继手机遥控：chat 走完整对话流水线，motion 驱动 Live2D；
+  // finance/reminder 等 passthrough 在 I-2 只记一条 debug，不进入 UI/DB/TTS。
+  useEffect(() => {
+    const bridge: ButlerApi | undefined = window.electronAPI
+    if (bridge === undefined) {
+      return
+    }
+
+    return bridge.onRelayMessage((event) => {
+      if (event.kind === 'chat') {
+        void submitUserInputRef.current(event.text, 'text', 'relay', {
+          source: 'relay',
+          deviceId: event.deviceId,
+          eventId: event.eventId,
+        })
+        return
+      }
+      if (event.kind === 'motion') {
+        const control = window.playLive2D
+        if (control === undefined) {
+          console.warn('[relay] Live2D 尚未就绪，忽略动作')
+          return
+        }
+        void control
+          .motion(event.action)
+          .then((started) => {
+            if (!started) {
+              return control.motion('Idle').then(() => undefined)
+            }
+            return undefined
+          })
+          .catch((error: unknown) => {
+            console.warn(
+              '[relay] 手机动作播放失败:',
+              error instanceof Error ? error.name : 'unknown',
+            )
+          })
+        return
+      }
+      // passthrough：每个 envelope 只写一条 debug，绝不包含 payload。
+      console.debug('[relay] passthrough ignored', {
+        eventId: event.eventId,
+        type: event.type,
+        capability: event.capability,
+      })
     })
   }, [])
 

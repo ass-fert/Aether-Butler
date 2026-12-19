@@ -14,10 +14,11 @@ describe('不可信外部数据标记', () => {
     expect(wrapped).toContain('用户上次说喜欢猫')
   })
 
-  it('只接受 memory / plugin / lan / clipboard 四种来源', () => {
+  it('只接受 memory / plugin / lan / relay / clipboard 五种来源', () => {
     expect(isUntrustedSource('memory')).toBe(true)
     expect(isUntrustedSource('plugin')).toBe(true)
     expect(isUntrustedSource('lan')).toBe(true)
+    expect(isUntrustedSource('relay')).toBe(true)
     expect(isUntrustedSource('clipboard')).toBe(true)
     expect(isUntrustedSource('web')).toBe(false)
     expect(isUntrustedSource(null)).toBe(false)

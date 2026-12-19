@@ -6,12 +6,13 @@
  * 并转义内容里的 <untrusted / </untrusted>，防止内容提前闭合定界符。
  */
 
-export type UntrustedSource = 'memory' | 'plugin' | 'lan' | 'clipboard'
+export type UntrustedSource = 'memory' | 'plugin' | 'lan' | 'relay' | 'clipboard'
 
 const UNTRUSTED_SOURCES: readonly UntrustedSource[] = [
   'memory',
   'plugin',
   'lan',
+  'relay',
   'clipboard',
 ]
 

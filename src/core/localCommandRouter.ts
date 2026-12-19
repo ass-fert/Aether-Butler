@@ -15,12 +15,19 @@ import type { TaskPriority, TaskType } from '../../shared/ipc'
  * 进入人工模式判断的线索，最终仍必须命中明确句式。
  */
 
-export type LocalCommandSource = 'text' | 'voice' | 'lan' | 'clipboard' | 'plugin'
+export type LocalCommandSource =
+  | 'text'
+  | 'voice'
+  | 'lan'
+  | 'relay'
+  | 'clipboard'
+  | 'plugin'
 
 export const LOCAL_COMMAND_SOURCES: readonly LocalCommandSource[] = [
   'text',
   'voice',
   'lan',
+  'relay',
   'clipboard',
   'plugin',
 ]

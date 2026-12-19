@@ -21,6 +21,7 @@ import {
 } from '@/core/eventBus'
 import { buildFinancePromptLine } from '@/core/financeService'
 import {
+  createCommandFailureResult,
   executeLocalCommand,
   type CommandUndoResult,
   type LocalCommandEnvironment,
@@ -28,6 +29,12 @@ import {
   type LocalCommandReceipt,
   type ReceiptActionOutcome,
 } from '@/core/localCommandExecutor'
+import {
+  buildRelayChatReplyRequest,
+  buildRelayReceiptRequest,
+  isRelayReplyRoute,
+  type RemoteReplyRoute,
+} from '@/core/relayReply'
 import {
   parseLocalCommand,
   type LocalCommand,
@@ -184,7 +191,12 @@ function toLocalCommandSource(
   provenance: UntrustedSource | undefined,
   transportSource: 'text' | 'voice',
 ): LocalCommandSource {
-  if (provenance === 'plugin' || provenance === 'lan' || provenance === 'clipboard') {
+  if (
+    provenance === 'plugin' ||
+    provenance === 'lan' ||
+    provenance === 'relay' ||
+    provenance === 'clipboard'
+  ) {
     return provenance
   }
   return transportSource
@@ -210,10 +222,15 @@ export interface ChatPipeline {
     rawText: string,
     source: 'text' | 'voice',
     provenance?: UntrustedSource,
+    replyRoute?: RemoteReplyRoute,
   ) => Promise<void>
   /** 快捷输入条命中本地命令时执行；未命中返回 false，不进入 LLM */
   submitQuickLocalCommand: (text: string) => Promise<boolean>
-  runConversation: (rawText: string, provenance?: UntrustedSource) => void
+  runConversation: (
+    rawText: string,
+    provenance?: UntrustedSource,
+    replyRoute?: RemoteReplyRoute,
+  ) => void
   handleSendMessage: (text: string, provenance?: UntrustedSource) => void
   handleToggleVoice: () => void
   handleOpenVoiceModelDir: () => void
@@ -746,7 +763,11 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     ttsService.speak(pending, handleTtsDrained)
   }
 
-  const runConversation = (rawText: string, provenance?: UntrustedSource): void => {
+  const runConversation = (
+    rawText: string,
+    provenance?: UntrustedSource,
+    replyRoute?: RemoteReplyRoute,
+  ): void => {
     const trimmed = rawText.trim()
     if (trimmed.length === 0) {
       return
@@ -855,11 +876,18 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
 
         finalizeTts(finalContent)
 
-        void window.electronAPI.broadcastLan({
-          type: 'ai_reply',
-          text: finalContent,
-          at: Date.now(),
-        })
+        if (isRelayReplyRoute(replyRoute)) {
+          const relayRequest = buildRelayChatReplyRequest(replyRoute, finalContent)
+          void window.electronAPI
+            .sendRelayMessage(relayRequest)
+            .catch(() => undefined)
+        } else {
+          void window.electronAPI.broadcastLan({
+            type: 'ai_reply',
+            text: finalContent,
+            at: Date.now(),
+          })
+        }
 
         rememberConversation(trimmed, finalContent)
 
@@ -986,9 +1014,13 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     rawText: string,
     provenance: UntrustedSource | undefined,
     transportSource: 'text' | 'voice',
+    replyRoute?: RemoteReplyRoute,
   ): Promise<void> => {
     const untrustedSource: UntrustedSource | undefined =
-      provenance === 'plugin' || provenance === 'lan' || provenance === 'clipboard'
+      provenance === 'plugin' ||
+      provenance === 'lan' ||
+      provenance === 'relay' ||
+      provenance === 'clipboard'
         ? provenance
         : undefined
     const userMessage: Message = {
@@ -999,16 +1031,38 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     }
     setMessages((prev) => [...prev, userMessage])
 
-    const result = await executeLocalCommand(command, buildLocalCommandEnvironment(), {
-      voiceInput: transportSource === 'voice',
-    })
+    let result: LocalCommandExecutionResult
+    try {
+      result = await executeLocalCommand(command, buildLocalCommandEnvironment(), {
+        voiceInput: transportSource === 'voice',
+      })
+    } catch {
+      result = createCommandFailureResult('本地命令执行失败，请稍后重试。')
+    }
+    const receiptSummary =
+      result.receipt.summary.trim().length > 0
+        ? result.receipt.summary
+        : result.ok
+          ? '命令已执行。'
+          : '本地命令执行失败，请稍后重试。'
     // 手机文本命中本地命令时，把回执摘要回传给手机端（复用现有 LAN ai_reply 通道）
     if (provenance === 'lan') {
       const bridge = window.electronAPI
       if (bridge !== undefined) {
         void bridge
-          .broadcastLan({ type: 'ai_reply', text: result.receipt.summary, at: Date.now() })
+          .broadcastLan({ type: 'ai_reply', text: receiptSummary, at: Date.now() })
           .catch(() => false)
+      }
+    }
+    if (isRelayReplyRoute(replyRoute)) {
+      const bridge = window.electronAPI
+      if (bridge !== undefined) {
+        const relayRequest = buildRelayReceiptRequest(
+          replyRoute,
+          receiptSummary,
+          result.ok,
+        )
+        void bridge.sendRelayMessage(relayRequest).catch(() => undefined)
       }
     }
     presentCommandResult(result, { appendConfirmation: true })
@@ -1038,6 +1092,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     rawText: string,
     source: 'text' | 'voice',
     provenance?: UntrustedSource,
+    replyRoute?: RemoteReplyRoute,
   ): Promise<void> => {
     const trimmed = rawText.trim()
     if (trimmed.length === 0 || dispatchInputGuardRef.current) {
@@ -1080,10 +1135,11 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
           localCommand.rawText,
           effectiveProvenance,
           source,
+          replyRoute,
         )
         return
       }
-      runConversation(effectiveText, effectiveProvenance)
+      runConversation(effectiveText, effectiveProvenance, replyRoute)
     } finally {
       dispatchInputGuardRef.current = false
     }

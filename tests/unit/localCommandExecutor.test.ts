@@ -163,6 +163,37 @@ describe('LocalCommandExecutor：记账', () => {
 })
 
 describe('LocalCommandExecutor：待办', () => {
+  it('relay 来源透传到写库 payload，不丢失为 text', async () => {
+    const dbOperation = vi.fn(
+      async (action: DbAction, _payload: unknown): Promise<IpcResult> => {
+        if (action === 'add_task') {
+          return {
+            ok: true,
+            data: {
+              id: 8,
+              title: '买牛奶',
+              startTime: '10:00',
+              status: 'pending',
+              createdAt: 1,
+            },
+          }
+        }
+        return { ok: false, error: 'unexpected action' }
+      },
+    )
+    const env = createEnv(dbOperation)
+    const result = await executeLocalCommand(
+      command('记个待办 买牛奶', { source: 'relay' }),
+      env,
+    )
+
+    expect(result.ok).toBe(true)
+    expect(dbOperation).toHaveBeenCalledWith('add_task', {
+      title: '买牛奶',
+      source: 'relay',
+    })
+  })
+
   it('添加待办与撤销', async () => {
     const dbOperation = vi.fn(
       async (action: DbAction, _payload: unknown): Promise<IpcResult> => {

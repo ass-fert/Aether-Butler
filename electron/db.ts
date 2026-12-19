@@ -90,6 +90,7 @@ const RECORD_SOURCES: readonly RecordSource[] = [
   'text',
   'voice',
   'lan',
+  'relay',
   'clipboard',
   'plugin',
   'ai',
