@@ -18,6 +18,20 @@ export function normalizeSearchQuery(raw: string): string {
   return raw.trim().toLocaleLowerCase()
 }
 
+/**
+ * Batch G：搜索输入接入 300ms 防抖后，过滤/高亮/无结果文案统一使用这个
+ * effective query。
+ *
+ * - 原始输入清空（或只剩空白）时立即生效，不等防抖；
+ * - 其余情况沿用上一次已结算的查询，防抖期间保留上一份结果，避免闪烁。
+ */
+export function resolveEffectiveSearchQuery(
+  rawQuery: string,
+  debouncedQuery: string,
+): string {
+  return rawQuery.trim().length === 0 ? '' : debouncedQuery
+}
+
 function includesQuery(query: string, text: string): boolean {
   return text.toLocaleLowerCase().includes(query)
 }
