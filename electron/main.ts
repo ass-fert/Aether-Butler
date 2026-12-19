@@ -273,6 +273,11 @@ async function bootstrap(): Promise<void> {
       title: '数据库不可用',
       message: '本地数据库初始化失败，应用已降级运行。',
       detail: `${databaseInitError}\n\n聊天、静默与专注仍可使用；记账、待办与提醒不可用。`,
+    }).catch((dialogError: unknown) => {
+      console.error(
+        '[main] 显示数据库错误对话框失败:',
+        dialogError instanceof Error ? dialogError.name : 'unknown',
+      )
     })
   }
   startIdleWatch()
