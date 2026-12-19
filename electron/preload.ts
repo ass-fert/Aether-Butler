@@ -596,6 +596,8 @@ const DB_ACTIONS: readonly DbAction[] = [
   'mark_reminder_notified',
   'snooze_reminder',
   'list_recent_expenses',
+  'list_tasks',
+  'update_task',
 ]
 
 function isDbAction(value: unknown): value is DbAction {

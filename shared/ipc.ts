@@ -367,6 +367,8 @@ export type DbAction =
   | 'mark_reminder_notified'
   | 'snooze_reminder'
   | 'list_recent_expenses'
+  | 'list_tasks'
+  | 'update_task'
 
 /** 落库来源：B 的输入来源 + AI 动作来源 */
 export type RecordSource = 'text' | 'voice' | 'lan' | 'clipboard' | 'plugin' | 'ai'

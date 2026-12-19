@@ -1,4 +1,12 @@
 import { roundMoney } from './money'
+import {
+  normalizeReminderRecords,
+  normalizeTaskRecords,
+  toReminderCard,
+  toTaskCard,
+} from './taskCards'
+import type { ReminderCardModel, TaskCardModel } from './taskCards'
+import type { RecentExpenseRecord } from '../../shared/ipc'
 
 /**
  * 今日面板纯聚合（Batch F）。
@@ -32,6 +40,12 @@ export interface TodayPanelData {
   /** 按 DB 返回的 startTime 升序结果，首条 pending；不额外按当前时间过滤。 */
   nextTask: TodayTaskSummary | null
   nextReminder: TodayReminderSummary | null
+  /** 今日最近一笔完整记账；没有完整记录时为 null */
+  latestExpense: RecentExpenseRecord | null
+  /** 待办卡：只含 type='todo' 的 pending，最多 3 条 */
+  taskCards: TaskCardModel[]
+  /** 提醒卡：未删除、未通知、dueAt >= now，最多 2 条 */
+  reminderCards: ReminderCardModel[]
 }
 
 export interface TodayPanelAggregateInput {
@@ -67,7 +81,67 @@ function emptyData(now: number, status: TodayPanelData['status']): TodayPanelDat
     pendingTaskCount: 0,
     nextTask: null,
     nextReminder: null,
+    latestExpense: null,
+    taskCards: [],
+    reminderCards: [],
   }
+}
+
+function summarizeLatestExpense(raw: unknown): RecentExpenseRecord | null {
+  if (!Array.isArray(raw)) {
+    return null
+  }
+  for (const item of raw) {
+    if (!isRecord(item)) {
+      continue
+    }
+    const id = finiteNumber(item['id'])
+    const amount = finiteNumber(item['amount'])
+    const category = item['category']
+    const desc = item['desc']
+    const date = item['date']
+    const createdAt = finiteNumber(item['createdAt'])
+    if (
+      id === null ||
+      amount === null ||
+      typeof category !== 'string' ||
+      typeof desc !== 'string' ||
+      typeof date !== 'string' ||
+      createdAt === null
+    ) {
+      continue
+    }
+    return { id, amount, category, desc, date, createdAt }
+  }
+  return null
+}
+
+function summarizeTaskCards(raw: unknown): TaskCardModel[] {
+  return normalizeTaskRecords(raw)
+    .filter(
+      (task) =>
+        task.deletedAt === null &&
+        task.status === 'pending' &&
+        task.type === 'todo',
+    )
+    .slice(0, 3)
+    .map(toTaskCard)
+}
+
+function summarizeReminderCards(
+  raw: unknown,
+  now: number,
+): ReminderCardModel[] {
+  return normalizeReminderRecords(raw)
+    .filter(
+      (reminder) =>
+        reminder.deletedAt === null &&
+        reminder.notifiedAt === null &&
+        reminder.dueAt >= now,
+    )
+    .sort((left, right) => left.dueAt - right.dueAt || left.id.localeCompare(right.id))
+    .slice(0, 2)
+    .map((reminder) => toReminderCard(reminder, now))
 }
 
 function summarizeExpenses(raw: unknown): { total: number; count: number } {
@@ -172,5 +246,8 @@ export function aggregateTodayPanel(input: TodayPanelAggregateInput): TodayPanel
     pendingTaskCount: tasks.pendingCount,
     nextTask: tasks.nextTask,
     nextReminder: summarizeNextReminder(input.reminders, input.now),
+    latestExpense: summarizeLatestExpense(input.expenses),
+    taskCards: summarizeTaskCards(input.tasks),
+    reminderCards: summarizeReminderCards(input.reminders, input.now),
   }
 }

@@ -730,6 +730,172 @@ export function getTodayTasks(): TaskRecord[] {
   return filtered.map(mapTask)
 }
 
+interface ListTasksOptions {
+  status?: TaskRecord['status']
+  type?: TaskType
+  since?: number
+  until?: number
+  limit: number
+}
+
+const LIST_TASKS_DEFAULT_LIMIT = 200
+
+function parseListTasksOptions(input: unknown): ListTasksOptions {
+  if (!isRecord(input)) {
+    throw new Error('参数必须是对象')
+  }
+  assertOnlyFields(input, ['status', 'type', 'since', 'until', 'limit'], 'list_tasks')
+
+  const options: ListTasksOptions = { limit: LIST_TASKS_DEFAULT_LIMIT }
+
+  const rawStatus = input['status']
+  if (rawStatus !== undefined) {
+    if (rawStatus !== 'pending' && rawStatus !== 'completed') {
+      throw new Error('status 必须是 pending 或 completed')
+    }
+    options.status = rawStatus
+  }
+
+  const rawType = input['type']
+  if (rawType !== undefined) {
+    if (!isTaskType(rawType)) {
+      throw new Error('type 必须是 todo 或 event')
+    }
+    options.type = rawType
+  }
+
+  const rawSince = input['since']
+  if (rawSince !== undefined) {
+    options.since = parsePositiveTimestamp(rawSince, 'since')
+  }
+  const rawUntil = input['until']
+  if (rawUntil !== undefined) {
+    options.until = parsePositiveTimestamp(rawUntil, 'until')
+  }
+  if (options.since !== undefined && options.until !== undefined && options.since > options.until) {
+    throw new Error('since 不能大于 until')
+  }
+
+  const rawLimit = input['limit']
+  if (rawLimit !== undefined) {
+    if (typeof rawLimit !== 'number' || !Number.isInteger(rawLimit) || rawLimit < 1) {
+      throw new Error('limit 必须为正整数')
+    }
+    options.limit = Math.min(rawLimit, LIST_TASKS_DEFAULT_LIMIT)
+  }
+
+  return options
+}
+
+/**
+ * 把 startTime 解析为“有效时间”（本地时区毫秒时间戳）。
+ *
+ * - 纯 HH:mm：视为今天的该时刻（与 get_today_tasks 的“纯时间每天都有”语义一致）
+ * - YYYY-MM-DD：本地零点（不能用 new Date('YYYY-MM-DD')，那是 UTC）
+ * - 其它完整日期/时间：空格归一为 T 后按本地时间解析
+ *
+ * 解析失败返回 null（该任务没有有效时间）。
+ */
+function parseStartTimeEffectiveAt(raw: string, now: Date): number | null {
+  const value = raw.trim()
+  if (value.length === 0) {
+    return null
+  }
+
+  const timeOnly = /^(\d{1,2}):(\d{2})$/.exec(value)
+  if (timeOnly !== null) {
+    const hours = Number(timeOnly[1])
+    const minutes = Number(timeOnly[2])
+    if (hours > 23 || minutes > 59) {
+      return null
+    }
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes, 0, 0).getTime()
+  }
+
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (dateOnly !== null) {
+    const year = Number(dateOnly[1])
+    const month = Number(dateOnly[2])
+    const day = Number(dateOnly[3])
+    const date = new Date(year, month - 1, day)
+    if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+      return null
+    }
+    return date.getTime()
+  }
+
+  const parsed = new Date(value.replace(' ', 'T'))
+  const time = parsed.getTime()
+  return Number.isNaN(time) ? null : time
+}
+
+/** 有效时间：due_at 优先；没有 due_at 时从 startTime 推导 */
+function getTaskEffectiveAt(row: TaskRow, now: Date): number | null {
+  if (typeof row.due_at === 'number' && Number.isFinite(row.due_at)) {
+    return row.due_at
+  }
+  return parseStartTimeEffectiveAt(row.startTime, now)
+}
+
+/**
+ * 列出所有未软删除的任务。
+ *
+ * 支持 status / type 过滤与有效时间范围 [since, until]（闭区间）。
+ * 排序：有效时间升序，其次 id 升序；无有效时间的任务排在最后。
+ * 带时间范围时无有效时间的任务会被排除。
+ */
+export function listTasks(input: unknown): TaskRecord[] {
+  const options = parseListTasksOptions(input)
+  const now = new Date()
+  const rows = requireDb()
+    .prepare(
+      `SELECT id, title, startTime, status, created_at, type, due_at, remind_at, priority, source, deleted_at, updated_at
+       FROM tasks
+       WHERE deleted_at IS NULL
+       ORDER BY id ASC`,
+    )
+    .all() as TaskRow[]
+
+  const entries: Array<{ task: TaskRecord; effectiveAt: number | null }> = []
+  for (const row of rows) {
+    const task = mapTask(row)
+    if (options.status !== undefined && task.status !== options.status) {
+      continue
+    }
+    if (options.type !== undefined && task.type !== options.type) {
+      continue
+    }
+    const effectiveAt = getTaskEffectiveAt(row, now)
+    if (options.since !== undefined || options.until !== undefined) {
+      if (effectiveAt === null) {
+        continue
+      }
+      if (options.since !== undefined && effectiveAt < options.since) {
+        continue
+      }
+      if (options.until !== undefined && effectiveAt > options.until) {
+        continue
+      }
+    }
+    entries.push({ task, effectiveAt })
+  }
+
+  entries.sort((a, b) => {
+    if (a.effectiveAt === null || b.effectiveAt === null) {
+      if (a.effectiveAt === b.effectiveAt) {
+        return a.task.id - b.task.id
+      }
+      return a.effectiveAt === null ? 1 : -1
+    }
+    if (a.effectiveAt !== b.effectiveAt) {
+      return a.effectiveAt - b.effectiveAt
+    }
+    return a.task.id - b.task.id
+  })
+
+  return entries.slice(0, options.limit).map((entry) => entry.task)
+}
+
 /** 校验撤销/状态变更类操作的 id 参数（正整数） */
 function parseRecordId(input: unknown): number {
   if (!isRecord(input)) {
@@ -777,6 +943,132 @@ export function reopenTaskRecord(input: unknown): { changed: boolean } {
     )
     .run(now, parseRecordId(input))
   return { changed: result.changes > 0 }
+}
+
+interface UpdateTaskInput {
+  id: number
+  title?: string
+  priority?: TaskPriority
+  dueAt?: number | null
+  startTime?: string
+}
+
+function parseUpdateTaskInput(input: unknown): UpdateTaskInput {
+  if (!isRecord(input)) {
+    throw new Error('参数必须是对象')
+  }
+  assertOnlyFields(input, ['id', 'title', 'priority', 'dueAt', 'startTime'], 'update_task')
+  const update: UpdateTaskInput = { id: parseRecordId(input) }
+
+  const rawTitle = input['title']
+  if (rawTitle !== undefined) {
+    if (typeof rawTitle !== 'string' || rawTitle.trim().length === 0) {
+      throw new Error('title 必须是非空字符串')
+    }
+    update.title = rawTitle.trim()
+  }
+
+  const rawPriority = input['priority']
+  if (rawPriority !== undefined) {
+    if (!isTaskPriority(rawPriority)) {
+      throw new Error('priority 必须是 low / normal / high')
+    }
+    update.priority = rawPriority
+  }
+
+  const rawDueAt = input['dueAt']
+  if (rawDueAt !== undefined) {
+    update.dueAt = parseOptionalDueAt(rawDueAt)
+  }
+
+  const rawStartTime = input['startTime']
+  if (rawStartTime !== undefined) {
+    if (typeof rawStartTime !== 'string' || rawStartTime.trim().length === 0) {
+      throw new Error('startTime 必须是非空字符串')
+    }
+    update.startTime = rawStartTime.trim()
+  }
+
+  if (
+    update.title === undefined &&
+    update.priority === undefined &&
+    update.dueAt === undefined &&
+    update.startTime === undefined
+  ) {
+    throw new Error('至少需要提供 title / priority / dueAt / startTime 之一')
+  }
+
+  return update
+}
+
+/**
+ * 只更新可编辑字段（title / priority / dueAt / startTime）。
+ *
+ * - 只允许这些字段，type / status / source 等一律拒绝
+ * - 只命中未软删除的行，不会复活 tombstone
+ * - 所有提供的值都与当前值相同时不写库（幂等，不刷新 updated_at）
+ */
+export function updateTaskRecord(input: unknown): { changed: boolean; task: TaskRecord | null } {
+  const update = parseUpdateTaskInput(input)
+  const connection = requireDb()
+  const selectSql = `SELECT id, title, startTime, status, created_at, type, due_at, remind_at, priority, source, deleted_at, updated_at
+     FROM tasks
+     WHERE id = ? AND deleted_at IS NULL`
+
+  const currentRow = connection.prepare(selectSql).get(update.id) as TaskRow | undefined
+  if (currentRow === undefined) {
+    return { changed: false, task: null }
+  }
+  const current = mapTask(currentRow)
+
+  const nextTitle = update.title ?? current.title
+  const nextPriority = update.priority ?? current.priority
+  const nextDueAt = update.dueAt !== undefined ? update.dueAt : current.dueAt
+  const nextStartTime = update.startTime ?? current.startTime
+
+  if (
+    nextTitle === current.title &&
+    nextPriority === current.priority &&
+    nextDueAt === current.dueAt &&
+    nextStartTime === current.startTime
+  ) {
+    return { changed: false, task: current }
+  }
+
+  const assignments: string[] = []
+  const values: Array<string | number | null> = []
+  if (nextTitle !== current.title) {
+    assignments.push('title = ?')
+    values.push(nextTitle)
+  }
+  if (nextPriority !== current.priority) {
+    assignments.push('priority = ?')
+    values.push(nextPriority)
+  }
+  if (nextDueAt !== current.dueAt) {
+    assignments.push('due_at = ?')
+    values.push(nextDueAt)
+  }
+  if (nextStartTime !== current.startTime) {
+    assignments.push('startTime = ?')
+    values.push(nextStartTime)
+  }
+  assignments.push('updated_at = ?')
+  values.push(Date.now())
+  values.push(update.id)
+
+  const result = connection
+    .prepare(`UPDATE tasks SET ${assignments.join(', ')} WHERE id = ? AND deleted_at IS NULL`)
+    .run(...values)
+  if (result.changes === 0) {
+    return { changed: false, task: null }
+  }
+
+  const updatedRow = connection.prepare(selectSql).get(update.id) as TaskRow | undefined
+  if (updatedRow === undefined) {
+    return { changed: false, task: null }
+  }
+  return { changed: true, task: mapTask(updatedRow) }
 }
 
 /** 添加提醒：id 幂等；已有记录（含软删除 tombstone）不会被覆盖或复活 */
@@ -926,6 +1218,12 @@ export function runDbOperation(action: DbAction, payload: unknown): IpcResult {
       }
       case 'list_recent_expenses': {
         return { ok: true, data: listRecentExpenses(payload) }
+      }
+      case 'list_tasks': {
+        return { ok: true, data: listTasks(payload) }
+      }
+      case 'update_task': {
+        return { ok: true, data: updateTaskRecord(payload) }
       }
       default: {
         const exhaustive: never = action

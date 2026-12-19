@@ -91,4 +91,53 @@ describe('今日面板纯聚合', () => {
     expect(data.pendingTaskCount).toBe(0)
     expect(data.nextReminder).toBeNull()
   })
+
+  it('新增最近一笔完整记账、待办卡最多 3 条且只含 todo', () => {
+    const data = aggregateTodayPanel(
+      input({
+        expenses: [
+          {
+            id: 9,
+            amount: 28.5,
+            category: '餐饮',
+            desc: '午饭',
+            date: '2026-01-01',
+            createdAt: NOW + 1000,
+          },
+          { id: 8, amount: 10, category: '交通', desc: '地铁', date: '2026-01-01', createdAt: NOW },
+        ],
+        tasks: [
+          { id: 1, title: 'todo 1', startTime: '09:00', status: 'pending' },
+          { id: 2, title: 'todo 2', startTime: '09:10', status: 'pending', type: 'todo' },
+          { id: 3, title: 'todo 3', startTime: '09:20', status: 'pending', type: 'todo' },
+          { id: 4, title: 'todo 4', startTime: '09:30', status: 'pending', type: 'todo' },
+          { id: 5, title: 'event', startTime: '10:00', status: 'pending', type: 'event' },
+          { id: 6, title: 'done', startTime: '10:10', status: 'completed', type: 'todo' },
+          { id: 7, title: 'deleted', startTime: '10:20', status: 'pending', type: 'todo', deletedAt: 1 },
+        ],
+      }),
+    )
+    expect(data.latestExpense).toMatchObject({ id: 9, desc: '午饭', amount: 28.5 })
+    expect(data.taskCards.map((task) => task.id)).toEqual([1, 2, 3])
+    expect(data.pendingTaskCount).toBe(5)
+    expect(data.nextTask).toEqual({ id: 1, title: 'todo 1', startTime: '09:00' })
+  })
+
+  it('提醒卡最多 2 条，保持未通知且未过期的排序和既有状态文案', () => {
+    const data = aggregateTodayPanel(
+      input({
+        reminders: [
+          { id: 'late', title: '晚一点', dueAt: NOW + 5000, notifiedAt: null, deletedAt: null },
+          { id: 'past', title: '已过期', dueAt: NOW - 1, notifiedAt: null, deletedAt: null },
+          { id: 'next', title: '马上', dueAt: NOW + 1000, notifiedAt: null, deletedAt: null },
+          { id: 'third', title: '第三条', dueAt: NOW + 9000, notifiedAt: null, deletedAt: null },
+          { id: 'notified', title: '已通知', dueAt: NOW + 2000, notifiedAt: 1, deletedAt: null },
+        ],
+      }),
+    )
+    expect(data.reminderCards.map((item) => item.id)).toEqual(['next', 'late'])
+    expect(data.reminderCards[0]?.statusLabel).toBe('待提醒')
+    expect(data.reminderCards[0]?.repeatLabel).toBe('一次')
+    expect(data.nextReminder).toEqual({ id: 'next', title: '马上', dueAt: NOW + 1000 })
+  })
 })
