@@ -6,6 +6,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import type { ReactElement } from 'react'
+import { IconButton } from '@/components/ui'
 import {
   dismissToast,
   useToastQueue,
@@ -23,19 +24,19 @@ const TONE_STYLE: Record<
 > = {
   info: {
     icon: Info,
-    className: 'border-halo-300/70 bg-white/95 text-ink-soft',
+    className: 'border-border bg-surface-strong text-main',
   },
   success: {
     icon: CheckCircle2,
-    className: 'border-emerald-300/70 bg-white/95 text-emerald-700',
+    className: 'border-emerald-300/70 bg-surface-strong text-success',
   },
   warning: {
     icon: AlertTriangle,
-    className: 'border-amber-300/80 bg-white/95 text-amber-800',
+    className: 'border-amber-300/80 bg-surface-strong text-warning',
   },
   error: {
     icon: XCircle,
-    className: 'border-rose-300/80 bg-white/95 text-rose-700',
+    className: 'border-rose-300/80 bg-surface-strong text-danger',
   },
 }
 
@@ -61,22 +62,21 @@ export default function ToastHost({
             key={toast.id}
             role="status"
             aria-live="polite"
-            className={`pointer-events-auto flex items-start gap-2 rounded-2xl border px-3.5 py-2.5 shadow-xl backdrop-blur-md ${className}`}
+            className={`pointer-events-auto flex items-start gap-2 rounded-ui-lg border px-3.5 py-2.5 shadow-float backdrop-blur-light ${className}`}
           >
             <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={2} />
-            <p className="min-w-0 flex-1 break-words text-[11px] leading-relaxed">
+            <p className="min-w-0 flex-1 break-words text-caption leading-relaxed">
               {toast.message}
             </p>
-            <button
-              type="button"
-              aria-label="关闭提示"
+            <IconButton
+              label="关闭提示"
+              size="sm"
+              icon={<X className="h-3 w-3" strokeWidth={2} />}
               onClick={() => {
                 dismissToast(toast.id)
               }}
-              className="app-no-drag flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-current opacity-70 transition-colors hover:bg-black/5 hover:opacity-100"
-            >
-              <X className="h-3 w-3" strokeWidth={2} />
-            </button>
+              className="shrink-0"
+            />
           </div>
         )
       })}

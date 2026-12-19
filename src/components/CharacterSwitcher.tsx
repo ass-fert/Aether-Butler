@@ -1,5 +1,6 @@
 import { UserRound } from 'lucide-react'
 import type { ChangeEvent, ReactElement } from 'react'
+import { Select } from '@/components/ui'
 import { useAppStore } from '@/store/useAppStore'
 
 /**
@@ -24,7 +25,7 @@ export default function CharacterSwitcher(): ReactElement {
 
   return (
     <div className="app-no-drag flex min-w-0 items-center gap-1.5">
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-white/70 bg-white/60 text-ink-soft">
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-surface-muted text-muted">
         {current !== undefined && current.avatar.trim().length > 0 ? (
           <img
             src={current.avatar}
@@ -36,19 +37,21 @@ export default function CharacterSwitcher(): ReactElement {
           <UserRound className="h-4 w-4" strokeWidth={2} />
         )}
       </span>
-      <select
+      <Select
         aria-label="切换角色"
         title="切换角色"
         value={currentCharacterId}
         onChange={handleChange}
-        className="max-w-[130px] cursor-pointer truncate rounded-lg border border-white/60 bg-white/50 px-2 py-1.5 text-[11px] font-medium text-ink-soft focus:outline-none focus:ring-2 focus:ring-white/80"
+        controlSize="sm"
+        width="auto"
+        className="max-w-[130px] cursor-pointer font-medium"
       >
         {entries.map(([id, profile]) => (
           <option key={id} value={id}>
             {profile.name.trim().length > 0 ? profile.name : id}
           </option>
         ))}
-      </select>
+      </Select>
     </div>
   )
 }

@@ -9,12 +9,12 @@ import {
 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FocusEvent, ReactElement } from 'react'
+import { Button, IconButton } from '@/components/ui'
 import {
   dismissOverlay,
   setOverlayCollapsed,
   setOverlayPaused,
   useOverlayQueue,
-  type OverlayActionTone,
   type OverlayItem,
   type OverlayTone,
 } from '@/core/overlayQueue'
@@ -25,33 +25,24 @@ const TONE_META: Record<
 > = {
   info: {
     icon: Info,
-    iconClass: 'text-halo-600',
-    borderClass: 'border-halo-200/80',
+    iconClass: 'text-accent',
+    borderClass: 'border-border',
   },
   success: {
     icon: CheckCircle2,
-    iconClass: 'text-emerald-600',
+    iconClass: 'text-success',
     borderClass: 'border-emerald-200/80',
   },
   warning: {
     icon: AlertTriangle,
-    iconClass: 'text-amber-600',
+    iconClass: 'text-warning',
     borderClass: 'border-amber-200/80',
   },
   error: {
     icon: XCircle,
-    iconClass: 'text-rose-600',
+    iconClass: 'text-danger',
     borderClass: 'border-rose-200/80',
   },
-}
-
-const ACTION_TONE_CLASS: Record<OverlayActionTone, string> = {
-  default:
-    'border-white/80 bg-white/85 text-ink-soft hover:bg-white',
-  primary:
-    'border-transparent bg-halo-600 text-white shadow-card hover:bg-halo-700',
-  danger:
-    'border-transparent bg-rose-600 text-white shadow-card hover:bg-rose-700',
 }
 
 function OverlayCard({ item }: { item: OverlayItem }): ReactElement {
@@ -117,71 +108,73 @@ function OverlayCard({ item }: { item: OverlayItem }): ReactElement {
     >
       {item.collapsed ? (
         <div
-          className={`flex max-w-full items-center gap-2 rounded-full border bg-white/95 px-2.5 py-1.5 shadow-glass backdrop-blur-xl ${borderClass}`}
+          className={`flex max-w-full items-center gap-2 rounded-ui-pill border bg-surface-strong px-2.5 py-1.5 shadow-float backdrop-blur-light ${borderClass}`}
         >
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
+            justify="start"
+            icon={<Icon className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} strokeWidth={2} />}
             aria-label={`展开浮层：${item.title}`}
             aria-expanded={false}
             onClick={() => {
               setOverlayCollapsed(item.id, false)
             }}
-            className="app-no-drag flex min-w-0 flex-1 items-center gap-1.5 text-left"
+            className="min-w-0 flex-1"
           >
-            <Icon className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} strokeWidth={2} />
-            <span className="truncate text-[11px] font-medium text-ink">
+            <span className="truncate text-caption font-medium text-main">
               {item.title}
             </span>
-            <ChevronDown className="h-3 w-3 shrink-0 text-ink-faint" strokeWidth={2} />
-          </button>
+            <ChevronDown className="h-3 w-3 shrink-0 text-muted" strokeWidth={2} />
+          </Button>
           {item.dismissible ? (
-            <button
-              type="button"
-              aria-label="关闭提示"
+            <IconButton
+              label="关闭提示"
+              size="sm"
+              icon={<X className="h-3 w-3" strokeWidth={2} />}
               onClick={() => {
                 dismissOverlay(item.id)
               }}
-              className="app-no-drag flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-white hover:text-ink-soft"
-            >
-              <X className="h-3 w-3" strokeWidth={2} />
-            </button>
+              className="shrink-0"
+            />
           ) : null}
         </div>
       ) : (
         <div
           ref={cardRef}
-          className={`flex max-h-[clamp(96px,18vh,160px)] w-full flex-col overflow-hidden rounded-2xl border bg-white/95 px-3.5 py-3 shadow-glass backdrop-blur-xl ${borderClass}`}
+          className={`flex max-h-[clamp(96px,18vh,160px)] w-full flex-col overflow-hidden rounded-ui-lg border bg-surface-strong px-3.5 py-3 shadow-float backdrop-blur-strong ${borderClass}`}
         >
           <div className="flex shrink-0 items-center gap-2">
             <Icon className={`h-3.5 w-3.5 shrink-0 ${iconClass}`} strokeWidth={2} />
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
+              justify="start"
               aria-label={`收起浮层：${item.title}`}
               aria-expanded
               onClick={() => {
                 setOverlayCollapsed(item.id, true)
               }}
-              className="app-no-drag flex min-w-0 flex-1 items-center gap-1.5 text-left"
+              className="min-w-0 flex-1"
             >
-              <span className="truncate text-xs font-semibold text-ink">{item.title}</span>
-              <ChevronUp className="h-3 w-3 shrink-0 text-ink-faint" strokeWidth={2} />
-            </button>
+              <span className="truncate text-body font-semibold text-main">{item.title}</span>
+              <ChevronUp className="h-3 w-3 shrink-0 text-muted" strokeWidth={2} />
+            </Button>
             {item.dismissible ? (
-              <button
-                type="button"
-                aria-label="关闭提示"
+              <IconButton
+                label="关闭提示"
+                size="sm"
+                icon={<X className="h-3 w-3" strokeWidth={2} />}
                 onClick={() => {
                   dismissOverlay(item.id)
                 }}
-                className="app-no-drag flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-ink-faint transition-colors hover:bg-white hover:text-ink-soft"
-              >
-                <X className="h-3 w-3" strokeWidth={2} />
-              </button>
+                className="shrink-0"
+              />
             ) : null}
           </div>
 
           {item.detail !== undefined && item.detail.length > 0 ? (
-            <div className="mt-1.5 min-h-0 flex-auto overflow-y-auto whitespace-pre-wrap break-words text-[11px] leading-relaxed text-ink-soft">
+            <div className="mt-1.5 min-h-0 flex-auto overflow-y-auto whitespace-pre-wrap break-words text-caption leading-relaxed text-muted">
               {item.detail}
             </div>
           ) : null}
@@ -189,18 +182,22 @@ function OverlayCard({ item }: { item: OverlayItem }): ReactElement {
           {item.actions.length > 0 ? (
             <div className="mt-2 flex shrink-0 flex-wrap justify-end gap-1.5">
               {item.actions.map((action) => (
-                <button
+                <Button
                   key={action.id}
-                  type="button"
+                  variant={
+                    action.tone === 'primary'
+                      ? 'primary'
+                      : action.tone === 'danger'
+                        ? 'danger'
+                        : 'secondary'
+                  }
+                  size="sm"
                   onClick={() => {
                     action.onSelect()
                   }}
-                  className={`app-no-drag rounded-lg border px-2.5 py-1 text-[10px] font-medium transition-colors ${
-                    ACTION_TONE_CLASS[action.tone ?? 'default']
-                  }`}
                 >
                   {action.label}
-                </button>
+                </Button>
               ))}
             </div>
           ) : null}

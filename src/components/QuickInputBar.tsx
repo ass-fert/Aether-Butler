@@ -1,6 +1,7 @@
 import { Sparkles } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
+import { Input, Modal } from '@/components/ui'
 
 export interface QuickInputBarProps {
   open: boolean
@@ -19,7 +20,6 @@ export interface QuickInputBarProps {
 export default function QuickInputBar({
   open,
   initialText,
-  themeColor,
   onClose,
   onSubmit,
 }: QuickInputBarProps): ReactElement | null {
@@ -89,47 +89,52 @@ export default function QuickInputBar({
   }
 
   return (
-    <div
-      className="fixed inset-0 z-[80] flex items-start justify-center bg-ink/20 px-6 pt-[16vh] backdrop-blur-sm"
-      role="dialog"
-      aria-modal="true"
-      aria-label="快捷输入"
+    <Modal
+      open={open}
+      onClose={onClose}
+      trapFocus={false}
+      closeOnBackdrop={false}
+      closeOnEsc
+      zIndexClassName="z-[80]"
+      ariaLabelledBy="quick-input-title"
+      overlayClassName="fixed inset-0 flex items-start justify-center bg-ink/20 px-6 pt-[16vh] backdrop-blur-sm"
+      panelClassName="relative w-full max-w-2xl rounded-ui-xl border border-border bg-surface-strong p-4 shadow-modal backdrop-blur-strong"
     >
-      <div className="w-full max-w-2xl rounded-3xl border border-white/70 bg-white/90 p-4 shadow-2xl backdrop-blur-xl">
-        <div className="flex items-center gap-3">
-          <span
-            aria-hidden
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl text-sm font-semibold text-white shadow-card"
-            style={{ backgroundColor: themeColor }}
-          >
-            <Sparkles className="h-4 w-4" strokeWidth={2} />
-          </span>
-          <input
-            ref={inputRef}
-            type="text"
-            value={text}
-            onChange={(event) => {
-              setText(event.target.value)
-            }}
-            onKeyDown={handleKeyDown}
-            onBlur={() => {
-              if (Date.now() - openedAtRef.current < 150) {
-                return
-              }
-              onClose()
-            }}
-            placeholder="记一笔 35 午饭…（回车执行；其他文本只填入聊天输入框）"
-            aria-label="快捷输入内容"
-            spellCheck={false}
-            autoComplete="off"
-            maxLength={4000}
-            className="min-w-0 flex-1 rounded-2xl border border-white/80 bg-white/80 px-4 py-3 text-base text-ink placeholder:text-ink-faint focus:outline-none focus:ring-2 focus:ring-white/90"
-          />
-        </div>
-        <p className="mt-2 pl-12 text-[10px] leading-relaxed text-ink-faint">
-          回车执行；Esc 或失焦收起。命中本地命令会直接在聊天流展示回执与撤销；未命中的文本只填入主窗口输入框，不会自动发送。
-        </p>
+      <h2 id="quick-input-title" className="sr-only">
+        快捷输入
+      </h2>
+      <div className="flex items-center gap-3">
+        <span
+          aria-hidden
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-ui-lg bg-accent text-caption font-semibold text-accent-contrast shadow-panel"
+        >
+          <Sparkles className="h-4 w-4" strokeWidth={2} />
+        </span>
+        <Input
+          ref={inputRef}
+          type="text"
+          value={text}
+          onChange={(event) => {
+            setText(event.target.value)
+          }}
+          onKeyDown={handleKeyDown}
+          onBlur={() => {
+            if (Date.now() - openedAtRef.current < 150) {
+              return
+            }
+            onClose()
+          }}
+          placeholder="记一笔 35 午饭…（回车执行；其他文本只填入聊天输入框）"
+          aria-label="快捷输入内容"
+          spellCheck={false}
+          autoComplete="off"
+          maxLength={4000}
+          className="min-w-0 flex-1"
+        />
       </div>
-    </div>
+      <p className="mt-2 pl-12 text-caption leading-relaxed text-muted">
+        回车执行；Esc 或失焦收起。命中本地命令会直接在聊天流展示回执与撤销；未命中的文本只填入主窗口输入框，不会自动发送。
+      </p>
+    </Modal>
   )
 }
