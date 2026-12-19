@@ -1,8 +1,9 @@
-import { CheckCircle2, Link2, Loader2, Mail, Send, XCircle } from 'lucide-react'
+import { Link2, Loader2, Mail, Send } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, ReactElement } from 'react'
 import type { MailResult, MqttStatus, SmtpConfig } from '../../shared/ipc'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
+import { showToast as enqueueToast } from '@/core/toastQueue'
 
 export interface ServicesSectionProps {
   themeColor: string
@@ -29,13 +30,6 @@ const STATUS_META: Record<MqttStatus, { label: string; dotClass: string; textCla
 }
 
 const DEFAULT_SMTP_PORT = '465'
-
-const TOAST_DURATION_MS = 4000
-
-interface ToastState {
-  kind: 'success' | 'error'
-  text: string
-}
 
 function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -67,31 +61,10 @@ export default function ServicesSection({ themeColor, active }: ServicesSectionP
   const [smtpSaving, setSmtpSaving] = useState<boolean>(false)
   const [smtpTesting, setSmtpTesting] = useState<boolean>(false)
 
-  // ---- Toast ----
-  const [toast, setToast] = useState<ToastState | null>(null)
-  const toastTimerRef = useRef<number | null>(null)
   const loadedRef = useRef<boolean>(false)
 
-  const showToast = useCallback((kind: ToastState['kind'], text: string): void => {
-    setToast({ kind, text })
-    if (toastTimerRef.current !== null) {
-      // 新 toast 覆盖旧的：先清掉上一个定时器，否则旧定时器会把新 toast 提前关掉
-      window.clearTimeout(toastTimerRef.current)
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null)
-      toastTimerRef.current = null
-    }, TOAST_DURATION_MS)
-  }, [])
-
-  // 卸载时清定时器（7.5：任何 setTimeout 必须被清理）
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current)
-        toastTimerRef.current = null
-      }
-    }
+  const showToast = useCallback((kind: 'success' | 'error', text: string): void => {
+    enqueueToast({ tone: kind, message: text })
   }, [])
 
   // 首次进入该 Tab 时懒加载配置 + 订阅 MQTT 状态
@@ -488,31 +461,6 @@ export default function ServicesSection({ themeColor, active }: ServicesSectionP
         </section>
       </HighlightField>
 
-      {/* ================= Toast ================= */}
-      {toast !== null ? (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`fixed bottom-6 right-6 z-50 flex max-w-[320px] items-start gap-2 rounded-xl px-3.5 py-2.5 shadow-2xl backdrop-blur-md ${
-            toast.kind === 'success'
-              ? 'border border-emerald-300/70 bg-emerald-50/90'
-              : 'border border-rose-300/70 bg-rose-50/90'
-          }`}
-        >
-          {toast.kind === 'success' ? (
-            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" strokeWidth={2} />
-          ) : (
-            <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" strokeWidth={2} />
-          )}
-          <p
-            className={`break-words text-[11px] leading-relaxed ${
-              toast.kind === 'success' ? 'text-emerald-700' : 'text-rose-700'
-            }`}
-          >
-            {toast.text}
-          </p>
-        </div>
-      ) : null}
     </div>
   )
 }
