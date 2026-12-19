@@ -46,6 +46,10 @@ jobs:
         # 两个 tsconfig 都会检查：src/shared 与 electron/shared
         run: npm run typecheck
 
+      - name: Unit tests (Vitest)
+        # 纯函数单测，不依赖 Electron 运行时；渲染层 / 主进程共用同一套断言
+        run: npm test
+
       - name: Build production bundles
         # 注意：npm run build 内部已经包含一次 typecheck（script 契约如此）。
         # 上面单独跑一次是为了让「类型错」和「打包错」在 CI 里各自有独立的红灯，
