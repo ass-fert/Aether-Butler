@@ -16,6 +16,16 @@ import type {
   ProactivityDecision,
   ProactivityKind,
 } from './proactivity'
+import type {
+  RelayConfigSaveResult,
+  RelayConfigUpdate,
+  RelayConfigView,
+  RelayConnectResult,
+  RelayInboundEvent,
+  RelaySendMessageRequest,
+  RelaySendMessageResult,
+  RelayStatus,
+} from './relay'
 
 /** invoke 型通道名，集中管理避免主进程与 preload 各写一份字符串导致对不上 */
 export const IPC_CHANNELS = {
@@ -98,6 +108,18 @@ export const IPC_CHANNELS = {
   lanStop: 'lan:stop',
   /** 渲染进程向手机端广播消息（AI 回复等） */
   lanBroadcast: 'lan:broadcast',
+  /** 读取中继配置（Token 只返回 configured 布尔值） */
+  relayGetConfig: 'relay:get-config',
+  /** 保存中继配置；Token 仅经本地 IPC 写入主进程安全存储 */
+  relaySetConfig: 'relay:set-config',
+  /** 读取中继连接状态快照 */
+  relayGetStatus: 'relay:get-status',
+  /** 手动连接中继 */
+  relayConnect: 'relay:connect',
+  /** 手动断开中继 */
+  relayDisconnect: 'relay:disconnect',
+  /** 把聊天回复/回执单播回发起请求的手机 */
+  relaySendMessage: 'relay:send-message',
   /** 主进程发起流式 AI 请求（API Key 由主进程安全存储读取） */
   aiChat: 'ai:chat',
   /** 取消指定 requestId 的在途 AI 请求 */
@@ -144,6 +166,12 @@ export const LAN_MESSAGE_CHANNEL = 'lan:message'
 
 /** 局域网服务器状态变化 → 渲染进程 */
 export const LAN_STATUS_CHANNEL = 'lan:status'
+
+/** 中继连接状态变化 → 渲染进程 */
+export const RELAY_STATUS_CHANNEL = 'relay:status-changed'
+
+/** 中继入站事件（chat / motion / passthrough）→ 渲染进程 */
+export const RELAY_MESSAGE_CHANNEL = 'relay:message'
 
 /** AI 流式响应片段：主进程 → 发起请求的渲染进程 */
 export const AI_STREAM_CHUNK_CHANNEL = 'ai:stream-chunk'
@@ -371,7 +399,14 @@ export type DbAction =
   | 'update_task'
 
 /** 落库来源：B 的输入来源 + AI 动作来源 */
-export type RecordSource = 'text' | 'voice' | 'lan' | 'clipboard' | 'plugin' | 'ai'
+export type RecordSource =
+  | 'text'
+  | 'voice'
+  | 'lan'
+  | 'relay'
+  | 'clipboard'
+  | 'plugin'
+  | 'ai'
 export type TaskType = 'todo' | 'event'
 export type TaskPriority = 'low' | 'normal' | 'high'
 
@@ -1055,4 +1090,25 @@ export interface ButlerApi {
 
   /** 订阅局域网服务器状态变化（客户端数变化等） */
   onLanStatus: (callback: (status: LanRemoteStatus) => void) => Unsubscribe
+
+  /** 读取中继配置视图；Token 永不出现在结果中 */
+  getRelayConfig: () => Promise<RelayConfigView>
+  /** 保存中继配置；空 Token 表示沿用，clearDeviceToken 表示清除 */
+  setRelayConfig: (update: RelayConfigUpdate) => Promise<RelayConfigSaveResult>
+  /** 读取中继连接状态快照 */
+  getRelayStatus: () => Promise<RelayStatus>
+  /** 使用已保存配置连接中继；应用正在退出时 ok=false */
+  connectRelay: () => Promise<RelayConnectResult>
+  /** 手动断开中继 */
+  disconnectRelay: () => Promise<RelayStatus>
+  /** 中继来源的聊天回复/本地命令回执，按 routing 单播回手机 */
+  sendRelayMessage: (
+    request: RelaySendMessageRequest,
+  ) => Promise<RelaySendMessageResult>
+  /** 订阅中继连接状态变化 */
+  onRelayStatus: (callback: (status: RelayStatus) => void) => Unsubscribe
+  /** 订阅中继入站事件 */
+  onRelayMessage: (
+    callback: (event: RelayInboundEvent) => void,
+  ) => Unsubscribe
 }

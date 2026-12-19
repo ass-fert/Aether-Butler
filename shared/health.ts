@@ -8,6 +8,8 @@
  * - 所有状态与 remediation 都是封闭枚举，非法值在 preload 归一化时回落。
  */
 
+import type { RelayErrorKind, RelayState } from './relay'
+
 export type CapabilityStatus =
   | 'disabled'
   | 'missing'
@@ -40,6 +42,7 @@ export type HealthCapabilityId =
   | 'reminders'
   | 'mqtt'
   | 'smtp'
+  | 'relay'
   | 'updater'
   | 'rag'
   | 'plugins'
@@ -60,6 +63,7 @@ export const HEALTH_CAPABILITY_ORDER: readonly HealthCapabilityId[] = [
   'lan',
   'mqtt',
   'smtp',
+  'relay',
   'reminders',
   'updater',
   'plugins',
@@ -79,6 +83,7 @@ export const HEALTH_CAPABILITY_LABELS: Record<HealthCapabilityId, string> = {
   reminders: '提醒',
   mqtt: 'MQTT',
   smtp: 'SMTP 邮件',
+  relay: '服务器中继',
   updater: '自动更新',
   rag: '本地记忆',
   plugins: '本地插件',
@@ -89,7 +94,7 @@ export interface HealthCapabilityItem {
   id: string
   label: string
   status: CapabilityStatus
-  /** 可读说明；可含本地路径，但绝不包含 token/URL/凭据/标题/插件文件名 */
+  /** 可读说明；可含本地路径与服务器地址（诊断包导出时脱敏），但绝不包含 token/凭据/标题/插件文件名 */
   detail?: string
   remediation?: CapabilityRemediation
 }
@@ -213,6 +218,13 @@ export interface HealthProbeData {
   }
   smtp: {
     configured: boolean
+  }
+  relay: {
+    configured: boolean
+    state: RelayState
+    errorKind: RelayErrorKind | null
+    serverUrl: string | null
+    deviceName: string | null
   }
   updater: {
     isPackaged: boolean
@@ -525,6 +537,72 @@ export function deriveHealthCapabilities(
       probes.smtp.configured ? undefined : 'openSettings:services',
     ),
   )
+
+  // ---- relay（PC 中继客户端） ----
+  const relay = probes.relay
+  const relayTarget = relay.serverUrl === null ? '' : `：${relay.serverUrl}`
+  const relayDevice =
+    relay.deviceName === null ? '' : `（设备：${relay.deviceName}）`
+  if (!relay.configured) {
+    items.push(
+      makeItem(
+        'relay',
+        'disabled',
+        '服务器中继未配置。',
+        'openSettings:services',
+      ),
+    )
+  } else if (relay.state === 'registered') {
+    items.push(
+      makeItem(
+        'relay',
+        'ready',
+        `服务器中继已注册${relayTarget}${relayDevice}。`,
+      ),
+    )
+  } else if (
+    relay.errorKind === 'unauthorized' ||
+    relay.errorKind === 'revoked'
+  ) {
+    items.push(
+      makeItem(
+        'relay',
+        'missing',
+        `服务器中继 Token 无效或已撤销${relayTarget}${relayDevice}。`,
+        'openSettings:services',
+      ),
+    )
+  } else if (
+    relay.errorKind === 'invalid_config' ||
+    relay.errorKind === 'register' ||
+    relay.errorKind === 'protocol'
+  ) {
+    items.push(
+      makeItem(
+        'relay',
+        'error',
+        `服务器中继配置或注册错误${relayTarget}${relayDevice}。`,
+        'openSettings:services',
+      ),
+    )
+  } else {
+    const stateLabel =
+      relay.state === 'connecting'
+        ? '正在连接或重连'
+        : relay.state === 'connected'
+          ? '已连接，等待注册'
+          : relay.state === 'disconnected'
+            ? '已配置但未连接'
+            : '连接失败'
+    items.push(
+      makeItem(
+        'relay',
+        'degraded',
+        `服务器中继${stateLabel}${relayTarget}${relayDevice}。`,
+        'retry',
+      ),
+    )
+  }
 
   // ---- reminders ----
   const reminders = probes.reminders

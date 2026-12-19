@@ -28,6 +28,11 @@ import {
 } from './mqttService'
 import { getPluginFileNamesForRedaction, getPluginRuntimeState } from './plugins'
 import { isVoiceRuntimeActive, getVoiceRuntimePathsSnapshot } from './voiceRuntime'
+import {
+  getRelayDiagnosticsFlags,
+  getRelayRuntimeSnapshot,
+  getRelayTokenForRedaction,
+} from './relayClient'
 
 /**
  * Batch E：脱敏诊断包主进程编排。
@@ -36,7 +41,7 @@ import { isVoiceRuntimeActive, getVoiceRuntimePathsSnapshot } from './voiceRunti
  * - Capability Registry（与健康中心同源）；
  * - DB 只读计数 / LAN/MQTT/语音宿主/插件数量；
  * - electron-log 当前与上一份轮转日志 + 渲染层异常缓存；
- * - 当前 secureStore 中的 Key / LAN Token / MQTT/SMTP 密码，仅作为 knownSecrets。
+ * - 当前 secureStore 中的 Key / LAN Token / MQTT/SMTP 密码 / 中继 Token，仅作为 knownSecrets。
  *
  * 永远不导出聊天、记忆、账本/提醒标题、插件代码或文件名列表、HTTP 响应体。
  */
@@ -76,6 +81,7 @@ function getKnownSecrets(): string[] {
   addKnownSecret(secrets, safeGet(() => getLanTokenForRedaction(), null))
   addKnownSecret(secrets, safeGet(() => getMqttPasswordForRedaction(), null))
   addKnownSecret(secrets, safeGet(() => getSmtpPasswordForRedaction(), null))
+  addKnownSecret(secrets, safeGet(() => getRelayTokenForRedaction(), null))
   for (const name of safeGet(() => getPluginFileNamesForRedaction(), [])) {
     addKnownSecret(secrets, name)
   }
@@ -188,6 +194,8 @@ function getMainConfigFlags(): Pick<
   | 'smtpUserConfigured'
   | 'smtpPassConfigured'
   | 'smtpToConfigured'
+  | 'relayServerUrlConfigured'
+  | 'relayDeviceTokenConfigured'
 > {
   const aiApiKeyConfigured = safeGet(() => getAiKeyForRedaction() !== null, false)
   const mqtt = safeGet(() => getMaskedConfig(), {
@@ -203,6 +211,10 @@ function getMainConfigFlags(): Pick<
     to: '',
     secure: true,
   })
+  const relay = safeGet(() => getRelayDiagnosticsFlags(), {
+    relayServerUrlConfigured: false,
+    relayDeviceTokenConfigured: false,
+  })
   return {
     aiApiKeyConfigured,
     mqttBrokerUrlConfigured: mqtt.brokerUrl.trim().length > 0,
@@ -212,6 +224,8 @@ function getMainConfigFlags(): Pick<
     smtpUserConfigured: smtp.user.trim().length > 0,
     smtpPassConfigured: smtp.pass.length > 0,
     smtpToConfigured: smtp.to.trim().length > 0,
+    relayServerUrlConfigured: relay.relayServerUrlConfigured,
+    relayDeviceTokenConfigured: relay.relayDeviceTokenConfigured,
   }
 }
 
@@ -273,6 +287,10 @@ async function exportDiagnosticPackage(rawRequest: unknown): Promise<LogExportRe
       timerCount: 0,
     })
     const mqttConnected = safeGet(() => getMqttStatus() === 'connected', false)
+    const relay = safeGet(() => getRelayRuntimeSnapshot(), {
+      configured: false,
+      connected: false,
+    })
     const voiceHostRunning = safeGet(() => isVoiceRuntimeActive(), false)
 
     const sanitize: DiagnosticSanitizeOptions = {
@@ -292,6 +310,7 @@ async function exportDiagnosticPackage(rawRequest: unknown): Promise<LogExportRe
       runtime: {
         lan: { running: lan.running, port: lan.port },
         mqtt: { connected: mqttConnected },
+        relay,
         voiceHostRunning,
       },
       plugins: {

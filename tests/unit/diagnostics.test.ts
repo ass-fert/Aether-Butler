@@ -49,6 +49,8 @@ const ALL_CONFIG_FLAGS: DiagnosticConfigFlags = {
   smtpUserConfigured: true,
   smtpPassConfigured: true,
   smtpToConfigured: true,
+  relayServerUrlConfigured: true,
+  relayDeviceTokenConfigured: true,
 }
 
 const DATABASE_INFO: DiagnosticDatabaseInfo = {
@@ -60,6 +62,7 @@ const DATABASE_INFO: DiagnosticDatabaseInfo = {
 const RUNTIME_INFO: DiagnosticRuntimeInfo = {
   lan: { running: true, port: 8080 },
   mqtt: { connected: false },
+  relay: { configured: true, connected: false },
   voiceHostRunning: true,
 }
 
@@ -112,6 +115,12 @@ function makeCapabilities(): HealthCapabilityItem[] {
       status: 'missing',
       detail: `模型不可读：${MODEL_PATH}；key sk-package-secret；url https://example.com/sdk；[plugin:hidden.js]；${USER_DATA_ROOT}\\secret.txt`,
       remediation: 'openDir',
+    },
+    {
+      id: 'relay',
+      label: '服务器中继',
+      status: 'ready',
+      detail: '服务器中继已注册：wss://relay.example.com（设备：Test PC）。',
     },
   ]
 }
@@ -172,6 +181,7 @@ function packageInput(
       'lan-token-123',
       'smtp-pass-456',
       'mqtt-pass-789',
+      'relay-token-abc',
       'plugin-secret.js',
     ]),
     maxZipBytes: overrides.maxZipBytes ?? DIAGNOSTIC_MAX_ZIP_BYTES,
@@ -183,7 +193,7 @@ function parseDocument(raw: string): DiagnosticDocument {
 }
 
 function configLeaves(document: DiagnosticDocument): DiagnosticConfigValue[] {
-  const { ai, mqtt, smtp, voice, model } = document.config
+  const { ai, mqtt, smtp, relay, voice, model } = document.config
   return [
     ai.apiKey,
     ai.baseUrl,
@@ -195,6 +205,8 @@ function configLeaves(document: DiagnosticDocument): DiagnosticConfigValue[] {
     smtp.user,
     smtp.pass,
     smtp.to,
+    relay.serverUrl,
+    relay.deviceToken,
     voice.engine,
     voice.modelId,
     model.path,
@@ -260,6 +272,9 @@ describe('诊断包文档白名单', () => {
     expect(document.config.ai.apiKey).toEqual({ type: 'secret', configured: true })
     expect(document.config.mqtt.password).toEqual({ type: 'secret', configured: true })
     expect(document.config.voice.engine).toEqual({ type: 'string', configured: true })
+    expect(document.config.relay.serverUrl).toEqual({ type: 'string', configured: true })
+    expect(document.config.relay.deviceToken).toEqual({ type: 'secret', configured: true })
+    expect(document.runtime.relay).toEqual({ configured: true, connected: false })
 
     for (const leaf of configLeaves(document)) {
       expect(Object.keys(leaf).sort()).toEqual(['configured', 'type'])
@@ -331,6 +346,8 @@ describe('诊断包 ZIP 组装', () => {
     expect(document.capabilities[0].detail).toContain('<userData>')
     expect(document.capabilities[0].detail).not.toContain('hidden.js')
     expect(document.capabilities[0].detail).not.toContain('example.com')
+    expect(document.capabilities[1].detail).toContain('<url>')
+    expect(document.capabilities[1].detail).not.toContain('relay.example.com')
 
     expect(document.config.ai.apiKey).toEqual({ type: 'secret', configured: true })
     for (const leaf of configLeaves(document)) {

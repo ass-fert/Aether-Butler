@@ -29,6 +29,7 @@ import {
   type HealthRendererContext,
 } from '../shared/health'
 import { getAiKeyForRedaction } from './aiClient'
+import { getRelayHealthProbe } from './relayClient'
 
 /**
  * Batch E：主进程只读 Capability Registry。
@@ -327,6 +328,7 @@ async function collectHealthProbes(
   const timers = getAutoUpdaterTimerState()
   const pluginState = getPluginRuntimeState()
   const configProbes = readConfigProbes()
+  const relay = getRelayHealthProbe()
 
   const cubismCore = await readCubismCoreProbe()
   const live2d = await readLive2DProbe(context)
@@ -362,6 +364,7 @@ async function collectHealthProbes(
     reminders,
     mqtt: configProbes.mqtt,
     smtp: configProbes.smtp,
+    relay,
     updater: {
       isPackaged: app.isPackaged,
       firstCheckTimerActive: timers.firstCheckTimerActive,

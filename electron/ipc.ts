@@ -45,6 +45,7 @@ import { registerMemoryIpc } from './memoryStore'
 import { registerMediaIpc } from './mediaSession'
 import { registerPluginIpc } from './plugins'
 import { registerLanIpc } from './lanRemote'
+import { registerRelayIpcHandlers } from './relayClient'
 import { registerAiIpc } from './aiClient'
 import { registerFocusIpc } from './focusTimer'
 import { registerReminderSchedulerIpc } from './reminderScheduler'
@@ -171,6 +172,7 @@ export function registerIpcHandlers(): void {
   registerMediaIpc()
   registerPluginIpc()
   registerLanIpc()
+  registerRelayIpcHandlers()
   registerHealthIpc()
   registerDiagnosticsIpc()
 

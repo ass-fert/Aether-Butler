@@ -61,6 +61,10 @@ export interface DiagnosticConfigSnapshot {
     pass: DiagnosticConfigValue
     to: DiagnosticConfigValue
   }
+  relay: {
+    serverUrl: DiagnosticConfigValue
+    deviceToken: DiagnosticConfigValue
+  }
   voice: {
     engine: DiagnosticConfigValue
     modelId: DiagnosticConfigValue
@@ -79,7 +83,7 @@ export interface DiagnosticRendererConfigFlags {
   modelPathConfigured: boolean
 }
 
-/** 主进程补充 Key / MQTT / SMTP 后用于构造配置快照 */
+/** 主进程补充 Key / MQTT / SMTP / Relay 后用于构造配置快照 */
 export interface DiagnosticConfigFlags extends DiagnosticRendererConfigFlags {
   aiApiKeyConfigured: boolean
   mqttBrokerUrlConfigured: boolean
@@ -89,6 +93,8 @@ export interface DiagnosticConfigFlags extends DiagnosticRendererConfigFlags {
   smtpUserConfigured: boolean
   smtpPassConfigured: boolean
   smtpToConfigured: boolean
+  relayServerUrlConfigured: boolean
+  relayDeviceTokenConfigured: boolean
 }
 
 export interface DiagnosticAppInfo {
@@ -118,6 +124,11 @@ export interface DiagnosticRuntimeInfo {
     port: number | null
   }
   mqtt: {
+    connected: boolean
+  }
+  /** 中继为 Batch I-2 新增；旧诊断输入可省略 */
+  relay?: {
+    configured: boolean
     connected: boolean
   }
   voiceHostRunning: boolean
@@ -220,6 +231,10 @@ export function buildDiagnosticConfig(flags: DiagnosticConfigFlags): DiagnosticC
       pass: configField('secret', flags.smtpPassConfigured),
       to: configField('string', flags.smtpToConfigured),
     },
+    relay: {
+      serverUrl: configField('string', flags.relayServerUrlConfigured),
+      deviceToken: configField('secret', flags.relayDeviceTokenConfigured),
+    },
     voice: {
       engine: configField('string', flags.voiceEngineConfigured),
       modelId: configField('string', flags.voiceModelIdConfigured),
@@ -247,6 +262,23 @@ export function buildDiagnosticDocument(input: DiagnosticDocumentInput): Diagnos
     return safe
   })
 
+  const runtime: DiagnosticRuntimeInfo = {
+    lan: {
+      running: input.runtime.lan.running,
+      port: input.runtime.lan.port,
+    },
+    mqtt: {
+      connected: input.runtime.mqtt.connected,
+    },
+    voiceHostRunning: input.runtime.voiceHostRunning,
+  }
+  if (input.runtime.relay !== undefined) {
+    runtime.relay = {
+      configured: input.runtime.relay.configured,
+      connected: input.runtime.relay.connected,
+    }
+  }
+
   return {
     formatVersion: 1,
     generatedAt: input.generatedAt,
@@ -273,16 +305,7 @@ export function buildDiagnosticDocument(input: DiagnosticDocumentInput): Diagnos
               reminders: input.database.counts.reminders,
             },
     },
-    runtime: {
-      lan: {
-        running: input.runtime.lan.running,
-        port: input.runtime.lan.port,
-      },
-      mqtt: {
-        connected: input.runtime.mqtt.connected,
-      },
-      voiceHostRunning: input.runtime.voiceHostRunning,
-    },
+    runtime,
     plugins: {
       loaded: input.plugins.loaded,
       enabled: input.plugins.enabled,

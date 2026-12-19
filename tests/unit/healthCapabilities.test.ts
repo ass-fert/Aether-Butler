@@ -53,6 +53,13 @@ const baseProbes: HealthProbeData = {
   },
   mqtt: { configured: true },
   smtp: { configured: true },
+  relay: {
+    configured: true,
+    state: 'registered',
+    errorKind: null,
+    serverUrl: 'wss://relay.example.com',
+    deviceName: 'Test PC',
+  },
   updater: {
     isPackaged: true,
     firstCheckTimerActive: false,
@@ -84,7 +91,7 @@ function itemOf(value: HealthProbeData, id: string): HealthCapabilityItem {
 }
 
 describe('deriveHealthCapabilities', () => {
-  it('返回固定顺序的 17 项能力（确认稿分离 mqtt/smtp + 新增 ai）', () => {
+  it('返回固定顺序的 18 项能力（确认稿分离 mqtt/smtp + 新增 ai/relay）', () => {
     expect(itemsOf(probes()).map((item) => item.id)).toEqual([
       'cubismCore',
       'live2d',
@@ -100,6 +107,7 @@ describe('deriveHealthCapabilities', () => {
       'lan',
       'mqtt',
       'smtp',
+      'relay',
       'reminders',
       'updater',
       'plugins',
@@ -218,6 +226,51 @@ describe('deriveHealthCapabilities', () => {
     expect(mqtt).toMatchObject({ status: 'disabled', remediation: 'openSettings:services' })
     const smtp = itemOf(probes({ smtp: { configured: false } }), 'smtp')
     expect(smtp).toMatchObject({ status: 'disabled', remediation: 'openSettings:services' })
+  })
+
+  it('中继：未配置/认证失败/配置错误/重连中/已注册分别映射并保留 URL 与设备名', () => {
+    const relay = (overrides: Partial<HealthProbeData['relay']>): HealthProbeData['relay'] => ({
+      configured: true,
+      state: 'registered',
+      errorKind: null,
+      serverUrl: 'wss://relay.example.com',
+      deviceName: 'Test PC',
+      ...overrides,
+    })
+
+    expect(
+      itemOf(probes({ relay: relay({ configured: false, state: 'disabled' }) }), 'relay'),
+    ).toMatchObject({ status: 'disabled', remediation: 'openSettings:services' })
+    expect(
+      itemOf(
+        probes({ relay: relay({ state: 'error', errorKind: 'revoked' }) }),
+        'relay',
+      ),
+    ).toMatchObject({ status: 'missing', remediation: 'openSettings:services' })
+    expect(
+      itemOf(
+        probes({ relay: relay({ state: 'error', errorKind: 'invalid_config' }) }),
+        'relay',
+      ),
+    ).toMatchObject({ status: 'error', remediation: 'openSettings:services' })
+    const degraded = itemOf(
+      probes({
+        relay: relay({
+          state: 'connecting',
+          errorKind: 'network',
+        }),
+      }),
+      'relay',
+    )
+    expect(degraded).toMatchObject({ status: 'degraded', remediation: 'retry' })
+    expect(degraded.detail).toContain('wss://relay.example.com')
+    expect(degraded.detail).toContain('Test PC')
+    expect(
+      itemOf(
+        probes({ relay: relay({ state: 'registered', errorKind: null }) }),
+        'relay',
+      ),
+    ).toMatchObject({ status: 'ready' })
   })
 
   it('更新器：定时器启用 ready、开发模式 disabled、打包但无定时器 degraded；提醒含数量与耗时', () => {

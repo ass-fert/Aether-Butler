@@ -4,6 +4,7 @@ import log from 'electron-log/main'
 import {
   MQTT_STATUS_CHANNEL,
   QUICK_INPUT_OPEN_CHANNEL,
+  RELAY_STATUS_CHANNEL,
   SILENT_MODE_TOGGLE_CHANNEL,
   type MqttStatus,
 } from '../shared/ipc'
@@ -27,6 +28,12 @@ import {
 } from './plugins'
 import { disposeLanRemote, getLanRemoteState } from './lanRemote'
 import { initSmtpFromDisk } from './mailer'
+import {
+  disposeRelayClient,
+  getRelayLifecycleSnapshot,
+  getRelayStatus,
+  initRelayFromDisk,
+} from './relayClient'
 import { decodeMediaUrlPath, isMediaAllowed, loadMediaAllowlist } from './media'
 import {
   disconnectMQTT,
@@ -142,6 +149,7 @@ function createMainWindow(options: { startHidden?: boolean } = {}): BrowserWindo
     console.info('[main] 渲染进程已加载:', win.webContents.getURL())
     if (!win.isDestroyed()) {
       win.webContents.send(MQTT_STATUS_CHANNEL, getMqttStatus())
+      win.webContents.send(RELAY_STATUS_CHANNEL, getRelayStatus())
       // 语音：每次页面加载都要重新交出 MessagePort（刷新后旧端口已作废）
       attachVoiceRuntime(win)
     }
@@ -324,6 +332,11 @@ function buildQuitPhases(): readonly DisposePhase[] {
           run: disposeVoiceRuntime,
           timeoutMs: QUIT_TASK_TIMEOUT_MS,
         },
+        {
+          name: 'relayClient',
+          run: disposeRelayClient,
+          timeoutMs: QUIT_TASK_TIMEOUT_MS,
+        },
       ],
     },
     {
@@ -364,6 +377,7 @@ function collectLifecycleResources(): Record<string, unknown> {
     mediaSession: getMediaSessionState(),
     voiceRuntime: { active: isVoiceRuntimeActive() },
     lanRemote: getLanRemoteState(),
+    relay: getRelayLifecycleSnapshot(),
     mqtt: { clientActive: isMqttClientActive() },
     autoUpdater: getAutoUpdaterTimerState(),
     database: { open: isDatabaseOpen() },
@@ -525,6 +539,9 @@ async function bootstrap(): Promise<void> {
 
   // SMTP 只加载配置，不建立连接（发信时才连）
   initSmtpFromDisk()
+
+  // 中继：加载配置；autoConnect=true 且配置完整时自动连接
+  initRelayFromDisk()
 
   // macOS 点击 Dock 图标且无窗口时重建（Windows 下不会触发，但保持跨平台一致）
   app.on('activate', () => {

@@ -12,6 +12,8 @@ import {
   MQTT_STATUS_CHANNEL,
   PLUGIN_EVENT_CHANNEL,
   QUICK_INPUT_OPEN_CHANNEL,
+  RELAY_MESSAGE_CHANNEL,
+  RELAY_STATUS_CHANNEL,
   REMINDER_MISSED_CHANNEL,
   REMINDER_TRIGGERED_CHANNEL,
   SILENT_MODE_TOGGLE_CHANNEL,
@@ -82,6 +84,24 @@ import {
   type VoiceRuntimePaths,
 } from '../shared/ipc'
 import {
+  normalizeRelayConfigSaveResult,
+  normalizeRelayConfigView,
+  normalizeRelayConnectResult,
+  normalizeRelayInboundEvent,
+  normalizeRelaySendMessageResult,
+  normalizeRelayStatus,
+  validateRelayConfigUpdate,
+  validateRelaySendMessageRequest,
+  type RelayConfigSaveResult,
+  type RelayConfigUpdate,
+  type RelayConfigView,
+  type RelayConnectResult,
+  type RelayInboundEvent,
+  type RelaySendMessageRequest,
+  type RelaySendMessageResult,
+  type RelayStatus,
+} from '../shared/relay'
+import {
   isProactivityDenialReason,
   isProactivityKind,
   sanitizeProactiveConfig,
@@ -151,6 +171,8 @@ const mediaListeners = new Set<MediaListener>()
 const pluginEventListeners = new Set<PluginEventListener>()
 const lanMessageListeners = new Set<(envelope: LanMessageEnvelope) => void>()
 const lanStatusListeners = new Set<(status: LanRemoteStatus) => void>()
+const relayMessageListeners = new Set<(event: RelayInboundEvent) => void>()
+const relayStatusListeners = new Set<(status: RelayStatus) => void>()
 const aiStreamChunkListeners = new Set<AiStreamChunkListener>()
 const focusEndedListeners = new Set<FocusEndedListener>()
 const reminderTriggeredListeners = new Set<ReminderTriggeredListener>()
@@ -242,6 +264,32 @@ function notifyLanStatus(status: LanRemoteStatus): void {
       listener(status)
     } catch (error: unknown) {
       console.error('[preload] 局域网状态回调抛错:', toMessage(error))
+    }
+  }
+}
+
+function notifyRelayMessage(event: RelayInboundEvent): void {
+  for (const listener of relayMessageListeners) {
+    try {
+      listener(event)
+    } catch (error: unknown) {
+      console.error(
+        '[preload] 中继消息回调抛错:',
+        error instanceof Error ? error.name : 'unknown',
+      )
+    }
+  }
+}
+
+function notifyRelayStatus(status: RelayStatus): void {
+  for (const listener of relayStatusListeners) {
+    try {
+      listener(status)
+    } catch (error: unknown) {
+      console.error(
+        '[preload] 中继状态回调抛错:',
+        error instanceof Error ? error.name : 'unknown',
+      )
     }
   }
 }
@@ -368,6 +416,23 @@ const handleLanStatus: (event: IpcRendererEvent, payload: unknown) => void = (
   notifyLanStatus(normalizeLanStatus(payload))
 }
 
+const handleRelayMessage: (event: IpcRendererEvent, payload: unknown) => void = (
+  _event,
+  payload,
+) => {
+  const event = normalizeRelayInboundEvent(payload)
+  if (event !== null) {
+    notifyRelayMessage(event)
+  }
+}
+
+const handleRelayStatus: (event: IpcRendererEvent, payload: unknown) => void = (
+  _event,
+  payload,
+) => {
+  notifyRelayStatus(normalizeRelayStatus(payload))
+}
+
 const handleAiStreamChunk: (event: IpcRendererEvent, payload: unknown) => void = (
   _event,
   payload,
@@ -417,6 +482,8 @@ ipcRenderer.on(MEDIA_CHANGED_CHANNEL, handleMediaChanged)
 ipcRenderer.on(PLUGIN_EVENT_CHANNEL, handlePluginEvent)
 ipcRenderer.on(LAN_MESSAGE_CHANNEL, handleLanMessage)
 ipcRenderer.on(LAN_STATUS_CHANNEL, handleLanStatus)
+ipcRenderer.on(RELAY_MESSAGE_CHANNEL, handleRelayMessage)
+ipcRenderer.on(RELAY_STATUS_CHANNEL, handleRelayStatus)
 ipcRenderer.on(AI_STREAM_CHUNK_CHANNEL, handleAiStreamChunk)
 ipcRenderer.on(FOCUS_ENDED_CHANNEL, handleFocusEnded)
 ipcRenderer.on(REMINDER_TRIGGERED_CHANNEL, handleReminderTriggered)
@@ -2229,6 +2296,94 @@ const api = {
 
   onLanStatus: (callback: (status: LanRemoteStatus) => void): (() => void) =>
     subscribe(lanStatusListeners, callback, LAN_STATUS_CHANNEL),
+
+  getRelayConfig: async (): Promise<RelayConfigView> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.relayGetConfig)
+      return normalizeRelayConfigView(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 读取中继配置失败:', toMessage(error))
+      return normalizeRelayConfigView(null)
+    }
+  },
+
+  setRelayConfig: async (
+    update: RelayConfigUpdate,
+  ): Promise<RelayConfigSaveResult> => {
+    const parsed = validateRelayConfigUpdate(update)
+    if (!parsed.ok) {
+      return { ok: false, message: parsed.message }
+    }
+    try {
+      const raw: unknown = await ipcRenderer.invoke(
+        IPC_CHANNELS.relaySetConfig,
+        parsed.value,
+      )
+      return normalizeRelayConfigSaveResult(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 保存中继配置失败:', toMessage(error))
+      return {
+        ok: false,
+        message: '保存中继配置失败，请稍后重试',
+      }
+    }
+  },
+
+  getRelayStatus: async (): Promise<RelayStatus> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.relayGetStatus)
+      return normalizeRelayStatus(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 读取中继状态失败:', toMessage(error))
+      return normalizeRelayStatus(null)
+    }
+  },
+
+  connectRelay: async (): Promise<RelayConnectResult> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.relayConnect)
+      return normalizeRelayConnectResult(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 连接中继失败:', toMessage(error))
+      return {
+        ok: false,
+        message: '连接中继失败，请稍后重试',
+        status: normalizeRelayStatus(null),
+      }
+    }
+  },
+
+  disconnectRelay: async (): Promise<RelayStatus> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(
+        IPC_CHANNELS.relayDisconnect,
+      )
+      return normalizeRelayStatus(raw)
+    } catch (error: unknown) {
+      console.error('[preload] 断开中继失败:', toMessage(error))
+      return normalizeRelayStatus(null)
+    }
+  },
+
+  sendRelayMessage: async (
+    request: RelaySendMessageRequest,
+  ): Promise<RelaySendMessageResult> => {
+    const parsed = validateRelaySendMessageRequest(request)
+    if (!parsed.ok) {
+      return { ok: false, message: parsed.message }
+    }
+    const raw: unknown = await ipcRenderer.invoke(
+      IPC_CHANNELS.relaySendMessage,
+      parsed.value,
+    )
+    return normalizeRelaySendMessageResult(raw)
+  },
+
+  onRelayStatus: (callback: (status: RelayStatus) => void): (() => void) =>
+    subscribe(relayStatusListeners, callback, RELAY_STATUS_CHANNEL),
+
+  onRelayMessage: (callback: (event: RelayInboundEvent) => void): (() => void) =>
+    subscribe(relayMessageListeners, callback, RELAY_MESSAGE_CHANNEL),
 
   reminders: {
     onTriggered: (callback: (payload: ReminderTriggeredPayload) => void): (() => void) =>
