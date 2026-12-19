@@ -200,6 +200,7 @@ let disposed = false
 let supported = process.platform === 'win32'
 let currentMedia: MediaInfo = createEmptyMediaInfo(supported)
 let poller: ChildProcess | null = null
+let activeControlChild: ChildProcess | null = null
 let pollBuffer = ''
 let restartTimer: NodeJS.Timeout | null = null
 let restartDelay = RESTART_BASE_MS
@@ -400,6 +401,9 @@ function parseControlOutput(stdout: string, stderr: string): MediaControlResult 
 }
 
 function runControlScript(action: MediaControlAction): Promise<MediaControlResult> {
+  if (disposed) {
+    return Promise.resolve({ ok: false, message: '应用正在退出，无法发送媒体控制指令' })
+  }
   return new Promise((resolve) => {
     let settled = false
     let stdout = ''
@@ -416,6 +420,9 @@ function runControlScript(action: MediaControlAction): Promise<MediaControlResul
         clearTimeout(timer)
         timer = null
       }
+      if (activeControlChild === child) {
+        activeControlChild = null
+      }
       resolve(result)
     }
 
@@ -429,6 +436,7 @@ function runControlScript(action: MediaControlAction): Promise<MediaControlResul
       return
     }
 
+    activeControlChild = child
     timer = setTimeout(() => {
       try {
         child.kill()
@@ -463,6 +471,9 @@ export function getMediaSnapshot(): MediaInfo {
 
 /** 控制系统媒体；同一时间只执行一条指令，避免 PowerShell 进程互相踩 */
 export function controlMedia(action: MediaControlAction): Promise<MediaControlResult> {
+  if (disposed) {
+    return Promise.resolve({ ok: false, message: '应用正在退出，无法发送媒体控制指令' })
+  }
   if (process.platform !== 'win32') {
     return Promise.resolve({ ok: false, message: '当前平台不支持系统媒体控制（仅 Windows 可用）' })
   }
@@ -510,6 +521,7 @@ export function initMediaSession(): void {
 export interface MediaSessionRuntimeState {
   disposed: boolean
   pollerActive: boolean
+  controlChildActive: boolean
   restartTimerActive: boolean
 }
 
@@ -518,26 +530,16 @@ export function getMediaSessionState(): MediaSessionRuntimeState {
   return {
     disposed,
     pollerActive: poller !== null,
+    controlChildActive: activeControlChild !== null,
     restartTimerActive: restartTimer !== null,
   }
 }
 
-/** 退出时杀掉常驻 PowerShell，并尽量等待子进程 close，避免留下孤儿进程。 */
-export async function disposeMediaSession(): Promise<void> {
-  disposed = true
-  if (restartTimer !== null) {
-    clearTimeout(restartTimer)
-    restartTimer = null
-  }
-  const child = poller
-  poller = null
-  if (child === null) {
-    return
-  }
+function terminateChild(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) {
-    return
+    return Promise.resolve()
   }
-  await new Promise<void>((resolve) => {
+  return new Promise<void>((resolve) => {
     let settled = false
     const done = (): void => {
       if (settled) {
@@ -554,4 +556,31 @@ export async function disposeMediaSession(): Promise<void> {
       done()
     }
   })
+}
+
+/** 退出时杀掉常驻轮询与在途控制 PowerShell，并等待子进程 close，避免留下孤儿进程。 */
+export async function disposeMediaSession(): Promise<void> {
+  disposed = true
+  if (restartTimer !== null) {
+    clearTimeout(restartTimer)
+    restartTimer = null
+  }
+
+  const children = new Set<ChildProcess>()
+  const pollerChild = poller
+  poller = null
+  if (pollerChild !== null) {
+    children.add(pollerChild)
+  }
+  const controlChild = activeControlChild
+  activeControlChild = null
+  if (controlChild !== null) {
+    children.add(controlChild)
+  }
+
+  await Promise.all(
+    [...children].map((child) => {
+      return terminateChild(child)
+    }),
+  )
 }
