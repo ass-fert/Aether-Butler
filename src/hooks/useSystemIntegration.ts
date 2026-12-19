@@ -9,6 +9,7 @@ import { useProactiveHeartbeat } from '@/core/useProactiveHeartbeat'
 import { stopAllLipSync } from '@/core/voiceService'
 import { importLegacyAiKeyIfAny, refreshAiKeyStatus } from '@/core/aiKeyService'
 import { migrateLegacyLocalReminders } from '@/core/localReminderMigration'
+import { requestProactivity } from '@/core/proactivityClient'
 import type { UntrustedSource } from '@/core/untrustedData'
 import { useWeather } from '@/hooks/useWeather'
 import { useAppStore } from '@/store/useAppStore'
@@ -290,7 +291,7 @@ export function useSystemIntegration(
     }
   }, [])
 
-  // 主动问候开关/冷却时间同步到主进程
+  // 主动行为配置、静默信号与用户交互时间同步到主进程 Governor
   useEffect(() => {
     const bridge: ButlerApi | undefined = window.electronAPI
     if (bridge === undefined) {
@@ -299,21 +300,92 @@ export function useSystemIntegration(
 
     const sync = (): void => {
       const state = useAppStore.getState()
-      void bridge.syncHeartbeatState({
-        enabled: state.proactive.enabled,
-        lastInteractionAt: state.lastActiveInteractionTime,
-      })
+      void bridge.proactivity
+        .sync({
+          proactive: state.proactive,
+          silentMode: state.silentMode,
+          lastActiveInteractionTime: state.lastActiveInteractionTime,
+          lastProactiveGreetingAt: state.lastProactiveGreetingAt,
+        })
+        .catch((error: unknown) => {
+          console.warn(
+            '[proactivity] 同步状态失败:',
+            error instanceof Error ? error.message : String(error),
+          )
+        })
     }
 
     sync()
     return useAppStore.subscribe((state, previous) => {
       if (
-        state.proactive.enabled !== previous.proactive.enabled ||
-        state.lastActiveInteractionTime !== previous.lastActiveInteractionTime
+        state.proactive !== previous.proactive ||
+        state.silentMode !== previous.silentMode ||
+        state.lastActiveInteractionTime !== previous.lastActiveInteractionTime ||
+        state.lastProactiveGreetingAt !== previous.lastProactiveGreetingAt
       ) {
         sync()
       }
     })
+  }, [])
+
+  // 桌面集成设置同步（托盘/关闭到托盘/开机自启/快捷输入快捷键）
+  useEffect(() => {
+    const bridge: ButlerApi | undefined = window.electronAPI
+    if (bridge === undefined) {
+      return
+    }
+
+    const apply = (): void => {
+      const state = useAppStore.getState()
+      void bridge.desktop.apply(state.desktop).catch((error: unknown) => {
+        console.warn(
+          '[desktop] 应用设置失败:',
+          error instanceof Error ? error.message : String(error),
+        )
+      })
+    }
+
+    apply()
+    return useAppStore.subscribe((state, previous) => {
+      if (state.desktop !== previous.desktop) {
+        apply()
+      }
+    })
+  }, [])
+
+  // 托盘“静默切换”：走 Batch B 现有 silentMode，不另建一套状态
+  useEffect(() => {
+    const bridge: ButlerApi | undefined = window.electronAPI
+    if (bridge === undefined) {
+      return
+    }
+    return bridge.desktop.onSilentModeToggle(() => {
+      const state = useAppStore.getState()
+      state.markActiveInteraction()
+      state.setSilentMode(!state.silentMode)
+    })
+  }, [])
+
+  // 用户真实交互：DOM 输入节流上报；后台定时器和主动问候不会触发这里
+  useEffect(() => {
+    let lastReportedAt = useAppStore.getState().lastActiveInteractionTime
+    const report = (): void => {
+      const now = Date.now()
+      if (now - lastReportedAt < 5_000) {
+        return
+      }
+      lastReportedAt = now
+      useAppStore.getState().markActiveInteraction(now)
+    }
+    const options: AddEventListenerOptions = { capture: true, passive: true }
+    window.addEventListener('pointerdown', report, options)
+    window.addEventListener('keydown', report, options)
+    window.addEventListener('wheel', report, options)
+    return () => {
+      window.removeEventListener('pointerdown', report, options)
+      window.removeEventListener('keydown', report, options)
+      window.removeEventListener('wheel', report, options)
+    }
   }, [])
 
   // 插件自定义事件
@@ -328,7 +400,17 @@ export function useSystemIntegration(
         typeof data.message === 'string' &&
         data.message.trim().length > 0
       ) {
-        addSystemMessage(`🔌 ${data.message.slice(0, 300)}`)
+        const message = data.message.slice(0, 300)
+        void requestProactivity('plugin_message').then((decision) => {
+          if (!decision.allowed) {
+            console.info(
+              '[proactivity] plugin message suppressed:',
+              decision.reason ?? 'unknown',
+            )
+            return
+          }
+          addSystemMessage(`🔌 ${message}`)
+        })
       }
     })
   }, [addSystemMessage])

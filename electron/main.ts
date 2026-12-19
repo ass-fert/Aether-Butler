@@ -1,7 +1,12 @@
 import * as path from 'node:path'
 import { app, BrowserWindow, dialog, powerMonitor } from 'electron'
 import log from 'electron-log/main'
-import { MQTT_STATUS_CHANNEL, type MqttStatus } from '../shared/ipc'
+import {
+  MQTT_STATUS_CHANNEL,
+  QUICK_INPUT_OPEN_CHANNEL,
+  SILENT_MODE_TOGGLE_CHANNEL,
+  type MqttStatus,
+} from '../shared/ipc'
 import { APP_ORIGIN, registerAppProtocol, registerAppScheme } from './appProtocol'
 import { disposeAiClients, getActiveAiRequestCount } from './aiClient'
 import { disposeFocusTimer, getFocusTimerState } from './focusTimer'
@@ -43,6 +48,14 @@ import {
 } from './voiceRuntime'
 import { initializeSingleInstance } from './singleInstance'
 import {
+  disposeDesktopIntegration,
+  initDesktopIntegration,
+  isStartupHiddenRequested,
+  isTrayAvailable,
+  markDesktopQuitting,
+  shouldHideWindowOnClose,
+} from './desktopIntegration'
+import {
   createQuitController,
   resolveDebugHangModule,
   resolveQuitTimeoutMs,
@@ -80,7 +93,7 @@ let isSleeping = false
  * transparent + frame:false 时 Windows 上若保留系统阴影会出现黑边，
  * 因此显式关掉 hasShadow，并把 backgroundColor 设为全透明色。
  */
-function createMainWindow(): BrowserWindow {
+function createMainWindow(options: { startHidden?: boolean } = {}): BrowserWindow {
   const win = new BrowserWindow({
     width: 1200,
     height: 800,
@@ -118,7 +131,9 @@ function createMainWindow(): BrowserWindow {
 
   // 透明窗口若在内容就绪前显示，会先闪一块白底，因此等 ready-to-show
   win.once('ready-to-show', () => {
-    win.show()
+    if (options.startHidden !== true) {
+      win.show()
+    }
   })
 
   // 页面加载完成后补推一次当前 MQTT 状态：否则渲染进程要等到下一次状态变化
@@ -161,6 +176,19 @@ function createMainWindow(): BrowserWindow {
     stopIdleWatch()
   })
 
+  // Batch F：关闭到托盘开启时，用户关窗只隐藏；before-quit / 系统退出时不能拦截。
+  win.on('close', (event) => {
+    if (shouldHideWindowOnClose()) {
+      event.preventDefault()
+      win.hide()
+    }
+  })
+
+  // Windows 注销/关机路径可能先触发 session-end；同样不能把关闭拦截成隐藏。
+  win.on('session-end', () => {
+    markDesktopQuitting()
+  })
+
   /**
    * 生产环境走自定义 app:// 协议，而不是 loadFile。
    *
@@ -179,6 +207,44 @@ function createMainWindow(): BrowserWindow {
   })
 
   return win
+}
+
+/** 托盘、快捷输入与单实例共用的主窗口显示入口。 */
+function showMainWindow(): void {
+  const win = mainWindow
+  if (win === null || win.isDestroyed()) {
+    return
+  }
+  if (win.isMinimized()) {
+    win.restore()
+  }
+  win.show()
+  win.focus()
+}
+
+function hideMainWindow(): void {
+  const win = mainWindow
+  if (win === null || win.isDestroyed()) {
+    return
+  }
+  win.hide()
+}
+
+function openQuickInputFromGlobalShortcut(): void {
+  showMainWindow()
+  const win = mainWindow
+  if (win === null || win.isDestroyed()) {
+    return
+  }
+  win.webContents.send(QUICK_INPUT_OPEN_CHANNEL)
+}
+
+function toggleSilentModeFromTray(): void {
+  const win = mainWindow
+  if (win === null || win.isDestroyed()) {
+    return
+  }
+  win.webContents.send(SILENT_MODE_TOGGLE_CHANNEL)
 }
 
 /** 向渲染进程投递休眠 / 唤醒指令，窗口不存在时静默降级 */
@@ -241,6 +307,11 @@ function buildQuitPhases(): readonly DisposePhase[] {
         { name: 'heartbeat', run: disposeHeartbeat, timeoutMs: QUIT_TASK_TIMEOUT_MS },
         { name: 'autoUpdater', run: disposeAutoUpdater, timeoutMs: QUIT_TASK_TIMEOUT_MS },
         { name: 'focusTimer', run: disposeFocusTimer, timeoutMs: QUIT_TASK_TIMEOUT_MS },
+        {
+          name: 'desktopIntegration',
+          run: disposeDesktopIntegration,
+          timeoutMs: QUIT_TASK_TIMEOUT_MS,
+        },
         { name: 'aiClients', run: disposeAiClients, timeoutMs: QUIT_TASK_TIMEOUT_MS },
         { name: 'plugins', run: disposePlugins, timeoutMs: QUIT_PLUGIN_TIMEOUT_MS },
         {
@@ -323,6 +394,8 @@ function installLifecycleHandlers(): void {
 
   // 首次 before-quit 阻止默认退出并进入异步清理；后续重复触发由 controller 幂等忽略。
   app.on('before-quit', (event) => {
+    // 系统注销/关机/更新重启也会走这里：先标记，close 事件不得再把窗口藏进托盘。
+    markDesktopQuitting()
     controller.handleBeforeQuit(event)
   })
 }
@@ -402,7 +475,21 @@ async function bootstrap(): Promise<void> {
     }
   })
 
-  mainWindow = createMainWindow()
+  const startHidden = isStartupHiddenRequested()
+  mainWindow = createMainWindow({ startHidden })
+  await initDesktopIntegration({
+    showMainWindow,
+    hideMainWindow,
+    openQuickInput: openQuickInputFromGlobalShortcut,
+    toggleSilentMode: toggleSilentModeFromTray,
+    quitApp: () => {
+      app.quit()
+    },
+  })
+  // 如果自启要求了 --hidden，但托盘创建失败，必须把窗口显示出来，避免应用完全不可达。
+  if (startHidden && !isTrayAvailable()) {
+    showMainWindow()
+  }
   initReminderScheduler()
   if (databaseInitError !== null) {
     // 不 await：错误对话框不能阻塞主进程继续启动；聊天/静默/专注等不依赖 DB 的能力保持可用

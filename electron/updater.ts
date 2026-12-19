@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Notification } from 'electron'
 import { autoUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater'
 import log from 'electron-log/main'
+import { clearDesktopQuitting, markDesktopQuitting } from './desktopIntegration'
 import {
   IPC_CHANNELS,
   UPDATE_STATUS_CHANNEL,
@@ -199,9 +200,12 @@ export function quitAndInstallUpdate(): boolean {
   // 先把 IPC 返回值送出去，再进退出流程：
   // quitAndInstall 会立刻关闭所有窗口，同步调用会让 invoke 永远收不到结果
   setImmediate(() => {
+    // autoUpdater.quitAndInstall 会关闭窗口；提前标记退出，避免被“关闭到托盘”拦截成隐藏。
+    markDesktopQuitting()
     try {
       autoUpdater.quitAndInstall(false, true)
     } catch (error: unknown) {
+      clearDesktopQuitting()
       log.error(
         '[updater] 安装更新失败:',
         error instanceof Error ? error.message : String(error),

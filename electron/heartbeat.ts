@@ -4,12 +4,17 @@ import {
   HEARTBEAT_CHANNEL,
   IPC_CHANNELS,
   WEATHER_CONDITIONS,
-  type HeartbeatSyncPayload,
   type HeartbeatTrigger,
   type HeartbeatTriggerType,
   type WeatherCondition,
   type WeatherResult,
 } from '../shared/ipc'
+import { HEARTBEAT_COOLDOWN_MS } from '../shared/proactivity'
+import {
+  getLastProactiveAt,
+  isHeartbeatEnabled,
+  requestProactivity,
+} from './proactivityGovernor'
 
 /**
  * 主动心跳（Sprint 8.3）。
@@ -23,16 +28,14 @@ import {
  * 2. 每天 09:00 / 22:00（允许 5 分钟触发窗口，防止定时器被系统休眠拖慢而错过）；
  * 3. 天气从非恶劣突变为 Rain / Thunderstorm / Snow（由渲染进程上报天气）。
  *
- * 冷却：2 小时内最多触发一次。冷却同时存在于主进程与渲染进程（Zustand），
- * 主进程这层是为了避免「渲染进程还没处理完又收到下一条」。
+ * Batch F：广播前先经 ProactivityGovernor 放行；2 小时冷却保留，但冷却不再单独
+ * 决定是否打扰。被 Governor 拒绝时由它记录 suppressed 日志（不含用户内容）。
  */
 
 /** 每分钟检查一次：足够覆盖 2 小时闲置与分钟级定时点 */
 const CHECK_INTERVAL_MS = 60_000
 /** 闲置阈值：2 小时 */
 const IDLE_THRESHOLD_SECONDS = 2 * 60 * 60
-/** 主动问候冷却：2 小时 */
-const COOLDOWN_MS = 2 * 60 * 60 * 1000
 /** 固定时间点允许的迟到窗口（分钟）：系统休眠导致定时器晚醒时不至于整天错过 */
 const SCHEDULE_WINDOW_MINUTES = 5
 /** 天气突变判定的数据新鲜度：超过 2 小时的上报不再当作「突然」 */
@@ -48,8 +51,6 @@ const SEVERE_WEATHER: ReadonlySet<WeatherCondition> = new Set(['Rain', 'Thunders
 
 let timer: NodeJS.Timeout | null = null
 let ipcRegistered = false
-let enabled = false
-let lastInteractionAt = 0
 let lastWeather: WeatherResult | null = null
 const firedSlots = new Set<string>()
 
@@ -78,22 +79,26 @@ function hasFocusedWindow(): boolean {
   return BrowserWindow.getAllWindows().some((win) => !win.isDestroyed() && win.isFocused())
 }
 
-function canTrigger(now: number): boolean {
-  return enabled && now - lastInteractionAt >= COOLDOWN_MS
-}
-
 /**
  * 发送一次触发。返回是否真的发出去了。
- * 冷却不满足时返回 false，调用方（如定时点）可以保留「今天还没打招呼」的状态，
- * 在冷却结束后的剩余窗口内再试。
+ * 保持原有冷却与触发条件，但广播前必须经 Governor 放行；不允许时调用方保留
+ * “今天还没打招呼”的状态，在冷却/抑制结束后的剩余窗口内再试。
  */
 function triggerHeartbeat(type: HeartbeatTriggerType, detail: string): boolean {
   const now = Date.now()
-  if (!enabled) {
+  if (!isHeartbeatEnabled()) {
     return false
   }
-  if (!canTrigger(now)) {
+  const lastProactiveAt = getLastProactiveAt()
+  if (lastProactiveAt > 0 && now - lastProactiveAt < HEARTBEAT_COOLDOWN_MS) {
     log.info('[heartbeat] 冷却中，跳过本次触发:', type)
+    return false
+  }
+
+  const kind = type === 'weather_changed' ? 'weather' : 'heartbeat'
+  const decision = requestProactivity(kind)
+  if (!decision.allowed) {
+    // Governor 负责写 suppressed 日志（只含 kind/reason/计数，不含用户内容）。
     return false
   }
 
@@ -102,8 +107,6 @@ function triggerHeartbeat(type: HeartbeatTriggerType, detail: string): boolean {
     return false
   }
 
-  // 先占用冷却，避免下一分钟的检查在渲染进程慢半拍时重复发送
-  lastInteractionAt = now
   log.info('[heartbeat] 已发送主动问候触发:', type, detail)
   return true
 }
@@ -166,7 +169,7 @@ function checkIdle(now: Date): void {
 }
 
 function tick(): void {
-  if (!enabled) {
+  if (!isHeartbeatEnabled()) {
     return
   }
   const now = new Date()
@@ -200,21 +203,6 @@ function parseWeatherResult(raw: unknown): WeatherResult | null {
   return { success, weather, temp, city, description, fetchedAt }
 }
 
-function parseSyncPayload(raw: unknown): HeartbeatSyncPayload | null {
-  if (!isRecord(raw)) {
-    return null
-  }
-  const enabled = raw['enabled']
-  const lastInteractionAt = raw['lastInteractionAt']
-  if (typeof enabled !== 'boolean') {
-    return null
-  }
-  if (typeof lastInteractionAt !== 'number' || !Number.isFinite(lastInteractionAt)) {
-    return null
-  }
-  return { enabled, lastInteractionAt: Math.max(0, Math.trunc(lastInteractionAt)) }
-}
-
 function handleWeatherReport(raw: unknown): boolean {
   const result = parseWeatherResult(raw)
   if (result === null) {
@@ -229,7 +217,7 @@ function handleWeatherReport(raw: unknown): boolean {
   const previous = lastWeather
   lastWeather = result
 
-  if (!enabled || previous === null || !previous.success) {
+  if (!isHeartbeatEnabled() || previous === null || !previous.success) {
     return true
   }
   if (Date.now() - previous.fetchedAt > WEATHER_FRESH_MS) {
@@ -258,17 +246,6 @@ export function registerHeartbeatIpc(): void {
     (_event, raw: unknown): boolean => handleWeatherReport(raw),
   )
 
-  ipcMain.handle(IPC_CHANNELS.heartbeatSyncState, (_event, raw: unknown): boolean => {
-    const payload = parseSyncPayload(raw)
-    if (payload === null) {
-      return false
-    }
-    enabled = payload.enabled
-    // 取最大值：渲染进程的持久化时间可能比主进程内存里的更晚（上次运行触发过）
-    lastInteractionAt = Math.max(lastInteractionAt, payload.lastInteractionAt)
-    log.info('[heartbeat] 状态已同步:', enabled ? '开启' : '关闭', lastInteractionAt)
-    return true
-  })
 }
 
 export function initHeartbeat(): void {

@@ -92,13 +92,14 @@ export function useProactiveHeartbeat(options: ProactiveHeartbeatOptions): void 
       }
 
       const now = Date.now()
-      if (now - state.lastActiveInteractionTime < PROACTIVE_COOLDOWN_MS) {
+      if (now - state.lastProactiveGreetingAt < PROACTIVE_COOLDOWN_MS) {
         console.info('[heartbeat] 距上次主动问候不足 2 小时，已忽略')
         return
       }
 
-      // 先占冷却再发请求：即使网络失败也不在短时间内反复打扰
-      state.markActiveInteraction(now)
+      // 先占冷却再发请求：即使网络失败也不在短时间内反复打扰。
+      // 只更新主动问候时间，绝不伪造“用户刚刚交互”。
+      state.markProactiveGreeting(now)
       runningRef.current = true
 
       void (async () => {

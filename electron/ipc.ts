@@ -50,6 +50,8 @@ import { registerFocusIpc } from './focusTimer'
 import { registerReminderSchedulerIpc } from './reminderScheduler'
 import { registerHealthIpc } from './capabilityRegistry'
 import { registerDiagnosticsIpc } from './diagnostics'
+import { registerProactivityIpc } from './proactivityGovernor'
+import { registerDesktopIpc } from './desktopIntegration'
 
 /**
  * IPC 注册（Sprint 6.1）。
@@ -160,6 +162,8 @@ export function registerIpcHandlers(): void {
   registerLoggerIpc()
   registerUpdaterIpc()
   registerHeartbeatIpc()
+  registerProactivityIpc()
+  registerDesktopIpc()
   registerMemoryIpc()
   registerMediaIpc()
   registerPluginIpc()

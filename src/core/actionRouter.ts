@@ -3,6 +3,7 @@ import { dispatchPluginEvent } from '@/core/eventBus'
 import { triggerConfetti } from '@/core/celebration'
 import { getMonthlyExpenseSummary } from '@/core/financeService'
 import { formatMoney, roundMoney } from '@/core/money'
+import { requestProactivity } from '@/core/proactivityClient'
 import { ttsService } from '@/core/ttsService'
 import type { AIAction, AIResponse } from './aiService'
 import { routeAiTaskAction } from './aiTaskActionRouter'
@@ -421,6 +422,11 @@ async function warnIfBudgetExceeded(
       )
     }
     const warning = `${parts.join('；')}。要不要一起看看哪些开销可以先缓一缓？`
+    const decision = await requestProactivity('overspend')
+    if (!decision.allowed) {
+      console.info('[proactivity] overspend warning suppressed:', decision.reason)
+      return
+    }
     addMessage(`⚠️ ${warning}`)
     ttsService.speak(warning)
 

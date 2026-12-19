@@ -1,4 +1,5 @@
 import type { WeatherCondition, WeatherResult } from '../../shared/ipc'
+import { requestProactivity } from '@/core/proactivityClient'
 import { useAppStore } from '@/store/useAppStore'
 import type { ParticleType } from '@/store/useAppStore'
 
@@ -17,6 +18,14 @@ export const WEATHER_FETCH_DEBOUNCE_MS = 700
 
 /** Prompt 里的天气只在这段时间内可信；超过就当没有，防止 AI 播报三天前的天气 */
 export const WEATHER_PROMPT_MAX_AGE_MS = 3 * 60 * 60 * 1000
+
+/** 只接受最后一次天气请求的主动建议结果，避免旧请求盖过新天气。 */
+let weatherSuggestionRequestSeq = 0
+
+function invalidateWeatherSuggestionRequest(): number {
+  weatherSuggestionRequestSeq += 1
+  return weatherSuggestionRequestSeq
+}
 
 /**
  * 天气 → 粒子特效。
@@ -99,22 +108,47 @@ export function applyWeatherResult(result: WeatherResult): void {
 
   if (particle.isManualOverride) {
     if (particle.type === target) {
+      invalidateWeatherSuggestionRequest()
       if (store.weatherSuggestion !== null) {
         store.setWeatherSuggestion(null)
       }
       return
     }
-    store.setWeatherSuggestion({
-      type: target,
-      message: buildSuggestionMessage(target, result.description),
+    // 粒子建议也属于主动行为：先清除旧建议，再向 Governor 申请放行。
+    const requestSeq = invalidateWeatherSuggestionRequest()
+    if (store.weatherSuggestion !== null) {
+      store.setWeatherSuggestion(null)
+    }
+    const message = buildSuggestionMessage(target, result.description)
+    void requestProactivity('weather_suggestion').then((decision) => {
+      if (requestSeq !== weatherSuggestionRequestSeq) {
+        return
+      }
+      if (!decision.allowed) {
+        console.info('[proactivity] weather suggestion suppressed:', decision.reason)
+        return
+      }
+      const current = useAppStore.getState()
+      if (!current.layout.particle.isManualOverride) {
+        return
+      }
+      if (particleEffectForWeather(current.environment.currentWeather) !== target) {
+        return
+      }
+      if (current.layout.particle.type === target) {
+        return
+      }
+      current.setWeatherSuggestion({ type: target, message })
     })
     return
   }
 
   if (particle.type !== target) {
+    invalidateWeatherSuggestionRequest()
     store.updateLayout({ particle: { ...particle, type: target } })
   }
   if (store.weatherSuggestion !== null) {
+    invalidateWeatherSuggestionRequest()
     store.setWeatherSuggestion(null)
   }
 }

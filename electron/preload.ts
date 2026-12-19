@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
 import {
+  DEFAULT_DESKTOP_SETTINGS,
   AI_STREAM_CHUNK_CHANNEL,
   FOCUS_ENDED_CHANNEL,
   HEARTBEAT_CHANNEL,
@@ -10,8 +11,10 @@ import {
   MEDIA_CHANGED_CHANNEL,
   MQTT_STATUS_CHANNEL,
   PLUGIN_EVENT_CHANNEL,
+  QUICK_INPUT_OPEN_CHANNEL,
   REMINDER_MISSED_CHANNEL,
   REMINDER_TRIGGERED_CHANNEL,
+  SILENT_MODE_TOGGLE_CHANNEL,
   SYSTEM_CHANNELS,
   UPDATE_STATUS_CHANNEL,
   WEATHER_CONDITIONS,
@@ -29,7 +32,9 @@ import {
   type DailyExpenseTotal,
   type DbAction,
   type DbStatus,
-  type HeartbeatSyncPayload,
+  type DesktopApplyResult,
+  type DesktopRuntimeState,
+  type DesktopSettings,
   type HeartbeatTrigger,
   type HeartbeatTriggerType,
   type IpcResult,
@@ -60,6 +65,7 @@ import {
   type PluginInfo,
   type PluginListResult,
   type PluginToggleResult,
+  type ProactivitySyncPayload,
   type ReminderMissedItem,
   type ReminderMissedPayload,
   type ReminderTriggeredPayload,
@@ -75,6 +81,13 @@ import {
   type VoiceModelInspection,
   type VoiceRuntimePaths,
 } from '../shared/ipc'
+import {
+  isProactivityDenialReason,
+  isProactivityKind,
+  sanitizeProactiveConfig,
+  type ProactivityDecision,
+  type ProactivityKind,
+} from '../shared/proactivity'
 import {
   buildAiError,
   normalizeAiApiKey,
@@ -142,6 +155,8 @@ const aiStreamChunkListeners = new Set<AiStreamChunkListener>()
 const focusEndedListeners = new Set<FocusEndedListener>()
 const reminderTriggeredListeners = new Set<ReminderTriggeredListener>()
 const reminderMissedListeners = new Set<ReminderMissedListener>()
+const quickInputOpenListeners = new Set<Listener>()
+const silentModeToggleListeners = new Set<Listener>()
 const pendingReminderTriggered: ReminderTriggeredPayload[] = []
 const pendingReminderMissed: ReminderMissedPayload[] = []
 const REMINDER_EVENT_BUFFER_LIMIT = 50
@@ -406,6 +421,12 @@ ipcRenderer.on(AI_STREAM_CHUNK_CHANNEL, handleAiStreamChunk)
 ipcRenderer.on(FOCUS_ENDED_CHANNEL, handleFocusEnded)
 ipcRenderer.on(REMINDER_TRIGGERED_CHANNEL, handleReminderTriggered)
 ipcRenderer.on(REMINDER_MISSED_CHANNEL, handleReminderMissed)
+ipcRenderer.on(QUICK_INPUT_OPEN_CHANNEL, () => {
+  notifyAll(quickInputOpenListeners)
+})
+ipcRenderer.on(SILENT_MODE_TOGGLE_CHANNEL, () => {
+  notifyAll(silentModeToggleListeners)
+})
 
 /** 注册监听：拒绝非函数入参，并返回可用于 useEffect 清理的取消函数 */
 function subscribe<T>(target: Set<T>, callback: T, channel: string): () => void {
@@ -937,19 +958,129 @@ function normalizeHeartbeatTrigger(raw: unknown): HeartbeatTrigger | null {
   }
 }
 
-function validateHeartbeatSyncPayload(input: unknown): HeartbeatSyncPayload {
+function validateProactivitySyncPayload(input: unknown): ProactivitySyncPayload {
   if (!isRecord(input)) {
-    throw new TypeError('[preload] 心跳同步负载必须是对象')
+    throw new TypeError('[preload] 主动行为同步负载必须是对象')
   }
-  const enabled = input['enabled']
-  const lastInteractionAt = input['lastInteractionAt']
-  if (typeof enabled !== 'boolean') {
-    throw new TypeError('[preload] 心跳同步 enabled 必须是布尔值')
+  const silentMode = input['silentMode']
+  const lastActive = input['lastActiveInteractionTime']
+  const lastProactive = input['lastProactiveGreetingAt']
+  if (typeof silentMode !== 'boolean') {
+    throw new TypeError('[preload] 主动行为同步 silentMode 必须是布尔值')
   }
-  if (typeof lastInteractionAt !== 'number' || !Number.isFinite(lastInteractionAt)) {
-    throw new TypeError('[preload] 心跳同步 lastInteractionAt 必须是有限数字')
+  if (typeof lastActive !== 'number' || !Number.isFinite(lastActive)) {
+    throw new TypeError('[preload] 主动行为同步 lastActiveInteractionTime 必须是有限数字')
   }
-  return { enabled, lastInteractionAt: Math.max(0, Math.trunc(lastInteractionAt)) }
+  if (typeof lastProactive !== 'number' || !Number.isFinite(lastProactive)) {
+    throw new TypeError('[preload] 主动行为同步 lastProactiveGreetingAt 必须是有限数字')
+  }
+  return {
+    proactive: sanitizeProactiveConfig(input['proactive']),
+    silentMode,
+    lastActiveInteractionTime: Math.max(0, Math.trunc(lastActive)),
+    lastProactiveGreetingAt: Math.max(0, Math.trunc(lastProactive)),
+  }
+}
+
+function normalizeProactivityDecision(raw: unknown): ProactivityDecision {
+  if (!isRecord(raw) || typeof raw['allowed'] !== 'boolean') {
+    return { allowed: false, reason: 'invalid_request', category: null }
+  }
+  const category =
+    raw['category'] === 'heartbeat' || raw['category'] === 'weather'
+      ? raw['category']
+      : null
+  if (raw['allowed']) {
+    return { allowed: true, reason: null, category }
+  }
+  return {
+    allowed: false,
+    reason: isProactivityDenialReason(raw['reason'])
+      ? raw['reason']
+      : 'invalid_request',
+    category,
+  }
+}
+
+function readDesktopSettings(input: unknown): DesktopSettings | null {
+  if (!isRecord(input)) {
+    return null
+  }
+  if (
+    typeof input['closeToTray'] !== 'boolean' ||
+    typeof input['launchAtLogin'] !== 'boolean' ||
+    typeof input['quickInputShortcut'] !== 'string'
+  ) {
+    return null
+  }
+  return {
+    closeToTray: input['closeToTray'],
+    launchAtLogin: input['launchAtLogin'],
+    quickInputShortcut: input['quickInputShortcut'].trim().slice(0, 80),
+  }
+}
+
+function normalizeDesktopSettings(
+  input: unknown,
+  fallback: DesktopSettings,
+): DesktopSettings {
+  const read = readDesktopSettings(input)
+  if (read === null) {
+    return { ...fallback }
+  }
+  return {
+    closeToTray: read.closeToTray,
+    launchAtLogin: read.launchAtLogin,
+    quickInputShortcut:
+      read.quickInputShortcut.length > 0
+        ? read.quickInputShortcut
+        : fallback.quickInputShortcut,
+  }
+}
+
+function normalizeDesktopRuntimeState(raw: unknown): DesktopRuntimeState {
+  if (!isRecord(raw)) {
+    return {
+      settings: { ...DEFAULT_DESKTOP_SETTINGS },
+      platform: 'unknown',
+      supportsAutostart: false,
+      shortcutRegistered: false,
+      shortcutError: null,
+      trayAvailable: false,
+    }
+  }
+  return {
+    settings: normalizeDesktopSettings(raw['settings'], DEFAULT_DESKTOP_SETTINGS),
+    platform: typeof raw['platform'] === 'string' ? raw['platform'] : 'unknown',
+    supportsAutostart: raw['supportsAutostart'] === true,
+    shortcutRegistered: raw['shortcutRegistered'] === true,
+    shortcutError:
+      typeof raw['shortcutError'] === 'string' ? raw['shortcutError'] : null,
+    trayAvailable: raw['trayAvailable'] === true,
+  }
+}
+
+function normalizeDesktopApplyResult(
+  raw: unknown,
+  fallback: DesktopSettings,
+): DesktopApplyResult {
+  if (!isRecord(raw)) {
+    return {
+      ok: false,
+      settings: { ...fallback },
+      shortcutRegistered: false,
+      shortcutError: '主进程返回了非预期的桌面设置结果',
+      message: null,
+    }
+  }
+  return {
+    ok: raw['ok'] === true,
+    settings: normalizeDesktopSettings(raw['settings'], fallback),
+    shortcutRegistered: raw['shortcutRegistered'] === true,
+    shortcutError:
+      typeof raw['shortcutError'] === 'string' ? raw['shortcutError'] : null,
+    message: typeof raw['message'] === 'string' ? raw['message'] : null,
+  }
 }
 
 /** 天气上报：字段必须完整，避免主进程把坏数据当作「突变」依据 */
@@ -1856,18 +1987,84 @@ const api = {
     }
   },
 
-  syncHeartbeatState: async (payload: HeartbeatSyncPayload): Promise<boolean> => {
-    try {
-      const safePayload = validateHeartbeatSyncPayload(payload)
-      const raw: unknown = await ipcRenderer.invoke(
-        IPC_CHANNELS.heartbeatSyncState,
-        safePayload,
-      )
-      return raw === true
-    } catch (error: unknown) {
-      console.error('[preload] 同步心跳状态失败:', toMessage(error))
-      return false
-    }
+  proactivity: {
+    sync: async (payload: ProactivitySyncPayload): Promise<boolean> => {
+      try {
+        const safePayload = validateProactivitySyncPayload(payload)
+        const raw: unknown = await ipcRenderer.invoke(
+          IPC_CHANNELS.proactivitySync,
+          safePayload,
+        )
+        return raw === true
+      } catch (error: unknown) {
+        console.error('[preload] 同步主动行为状态失败:', toMessage(error))
+        return false
+      }
+    },
+
+    request: async (kind: ProactivityKind): Promise<ProactivityDecision> => {
+      if (!isProactivityKind(kind)) {
+        return { allowed: false, reason: 'invalid_request', category: null }
+      }
+      try {
+        const raw: unknown = await ipcRenderer.invoke(
+          IPC_CHANNELS.proactivityRequest,
+          kind,
+        )
+        return normalizeProactivityDecision(raw)
+      } catch (error: unknown) {
+        console.error('[preload] 请求主动行为放行失败:', toMessage(error))
+        return { allowed: false, reason: 'invalid_request', category: null }
+      }
+    },
+  },
+
+  desktop: {
+    getState: async (): Promise<DesktopRuntimeState> => {
+      try {
+        const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.desktopGetState)
+        return normalizeDesktopRuntimeState(raw)
+      } catch (error: unknown) {
+        console.error('[preload] 读取桌面设置状态失败:', toMessage(error))
+        return normalizeDesktopRuntimeState(null)
+      }
+    },
+
+    apply: async (settings: DesktopSettings): Promise<DesktopApplyResult> => {
+      const safeSettings = readDesktopSettings(settings)
+      const fallback = safeSettings ?? { ...DEFAULT_DESKTOP_SETTINGS }
+      if (safeSettings === null) {
+        return {
+          ok: false,
+          settings: fallback,
+          shortcutRegistered: false,
+          shortcutError: '桌面设置格式不合法',
+          message: null,
+        }
+      }
+      try {
+        const raw: unknown = await ipcRenderer.invoke(
+          IPC_CHANNELS.desktopApply,
+          safeSettings,
+        )
+        return normalizeDesktopApplyResult(raw, safeSettings)
+      } catch (error: unknown) {
+        console.error('[preload] 应用桌面设置失败:', toMessage(error))
+        return {
+          ok: false,
+          settings: safeSettings,
+          shortcutRegistered: false,
+          shortcutError: '无法与主进程通信，请稍后重试。',
+          message: null,
+        }
+      }
+    },
+
+    onQuickInputOpen: (callback: () => void): (() => void) =>
+      subscribe(quickInputOpenListeners, callback, QUICK_INPUT_OPEN_CHANNEL),
+
+    onSilentModeToggle: (callback: () => void): (() => void) =>
+      subscribe(silentModeToggleListeners, callback, SILENT_MODE_TOGGLE_CHANNEL),
   },
 
   onHeartbeat: (callback: (trigger: HeartbeatTrigger) => void): (() => void) =>

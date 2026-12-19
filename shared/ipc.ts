@@ -11,6 +11,11 @@ import type {
   HealthOpenDirTarget,
   HealthRendererContext,
 } from './health'
+import type {
+  ProactiveConfig,
+  ProactivityDecision,
+  ProactivityKind,
+} from './proactivity'
 
 /** invoke 型通道名，集中管理避免主进程与 preload 各写一份字符串导致对不上 */
 export const IPC_CHANNELS = {
@@ -63,8 +68,14 @@ export const IPC_CHANNELS = {
   memorySave: 'memory:save',
   /** 渲染进程把最新天气报告给主进程（天气突变心跳用） */
   heartbeatReportWeather: 'heartbeat:report-weather',
-  /** 同步主动问候开关与上次触发时间（跨重启冷却） */
-  heartbeatSyncState: 'heartbeat:sync-state',
+  /** 渲染进程 → 主进程：同步主动行为配置/信号与用户交互时间 */
+  proactivitySync: 'proactivity:sync',
+  /** 渲染进程 → 主进程：请求一次主动行为放行（天气建议、超支、插件消息等） */
+  proactivityRequest: 'proactivity:request',
+  /** 读取主进程当前桌面集成状态（托盘/快捷键/自启） */
+  desktopGetState: 'desktop:get-state',
+  /** 应用桌面集成设置（关闭到托盘/开机自启/快捷输入快捷键） */
+  desktopApply: 'desktop:apply',
   /** 读取当前系统媒体会话快照 */
   mediaGet: 'media:get',
   /** 控制系统媒体：播放 / 暂停 / 上一首 / 下一首 */
@@ -139,6 +150,12 @@ export const AI_STREAM_CHUNK_CHANNEL = 'ai:stream-chunk'
 
 /** 专注结束：主进程 → 所有渲染进程 */
 export const FOCUS_ENDED_CHANNEL = 'focus:ended'
+
+/** 全局快捷键请求打开快捷输入条：主进程 → 渲染进程 */
+export const QUICK_INPUT_OPEN_CHANNEL = 'quick-input:open'
+
+/** 托盘“静默切换”：主进程 → 渲染进程（由渲染层切换 Batch B 的 silentMode） */
+export const SILENT_MODE_TOGGLE_CHANNEL = 'silent-mode:toggle'
 
 /** 提醒到点：主进程 → 渲染进程 */
 export const REMINDER_TRIGGERED_CHANNEL = 'reminder:triggered'
@@ -542,10 +559,60 @@ export interface HeartbeatTrigger {
   at: number
 }
 
-/** 渲染进程 → 主进程：同步开关与上次主动问候时间，避免重启后立刻再触发 */
-export interface HeartbeatSyncPayload {
-  enabled: boolean
-  lastInteractionAt: number
+/**
+ * 渲染进程 → 主进程：主动行为配置、抑制信号与用户交互时间。
+ *
+ * 只同步布尔值/配置/时间戳，不包含用户内容、标题或路径。
+ */
+export interface ProactivitySyncPayload {
+  proactive: ProactiveConfig
+  silentMode: boolean
+  lastActiveInteractionTime: number
+  lastProactiveGreetingAt: number
+}
+
+export interface ProactivityApi {
+  sync: (payload: ProactivitySyncPayload) => Promise<boolean>
+  request: (kind: ProactivityKind) => Promise<ProactivityDecision>
+}
+
+/** 桌面集成设置（持久化在渲染层 store，主进程负责实际应用） */
+export interface DesktopSettings {
+  closeToTray: boolean
+  launchAtLogin: boolean
+  quickInputShortcut: string
+}
+
+export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
+  closeToTray: false,
+  launchAtLogin: false,
+  quickInputShortcut: 'Alt+Space',
+}
+
+export interface DesktopRuntimeState {
+  settings: DesktopSettings
+  platform: string
+  supportsAutostart: boolean
+  shortcutRegistered: boolean
+  shortcutError: string | null
+  trayAvailable: boolean
+}
+
+export interface DesktopApplyResult {
+  ok: boolean
+  settings: DesktopSettings
+  shortcutRegistered: boolean
+  shortcutError: string | null
+  message: string | null
+}
+
+export interface DesktopApi {
+  getState: () => Promise<DesktopRuntimeState>
+  apply: (settings: DesktopSettings) => Promise<DesktopApplyResult>
+  /** 全局快捷键打开快捷输入；返回取消订阅函数 */
+  onQuickInputOpen: (callback: () => void) => Unsubscribe
+  /** 托盘静默切换；返回取消订阅函数 */
+  onSilentModeToggle: (callback: () => void) => Unsubscribe
 }
 
 /** 系统媒体播放状态（与 Windows SMTC 的 PlaybackStatus 对齐后的封闭枚举） */
@@ -922,8 +989,11 @@ export interface ButlerApi {
   /** 把一次成功/失败的天气结果报告给主进程（用于天气突变心跳） */
   reportWeather: (result: WeatherResult) => Promise<boolean>
 
-  /** 同步主动问候开关与冷却时间 */
-  syncHeartbeatState: (payload: HeartbeatSyncPayload) => Promise<boolean>
+  /** 主动行为配置/信号同步与放行请求（ProactivityGovernor） */
+  proactivity: ProactivityApi
+
+  /** 桌面集成：托盘、关闭到托盘、开机自启、快捷输入快捷键 */
+  desktop: DesktopApi
 
   /** 订阅主进程主动心跳；返回取消函数供 useEffect 清理 */
   onHeartbeat: (callback: (trigger: HeartbeatTrigger) => void) => Unsubscribe

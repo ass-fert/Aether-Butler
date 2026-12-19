@@ -45,6 +45,7 @@ export type LocalCommandReceiptKind =
   | LocalCommandKind
   | 'confirmation'
   | 'failure'
+  | 'focus_ended'
   | 'reminder_triggered'
   | 'reminder_missed'
 

@@ -4,11 +4,18 @@ import type { PersistOptions } from 'zustand/middleware'
 import { DEFAULT_VOICE_LANGUAGE, DEFAULT_VOICE_MODEL_ID } from '../core/voiceModel'
 import { isSttEngineKind, type SttEngineKind } from '../core/voice.types'
 import {
+  DEFAULT_DESKTOP_SETTINGS,
   WEATHER_CONDITIONS,
+  type DesktopSettings,
   type MediaInfo,
   type UpdateStatus,
   type WeatherCondition,
 } from '../../shared/ipc'
+import {
+  createDefaultProactiveConfig,
+  sanitizeProactiveConfig,
+  type ProactiveConfig,
+} from '../../shared/proactivity'
 import { clampMoney, formatMoney, roundMoney } from '../core/money'
 import {
   buildDefaultEmptyReplyFallback,
@@ -228,14 +235,6 @@ export interface VoiceModelConfig {
   bargeIn: boolean
 }
 
-/**
- * 主动问候配置（Sprint 8.3）。
- * 默认关闭：主动拉起 AI 会消耗 Token，必须由用户明确开启。
- */
-export interface ProactiveConfig {
-  enabled: boolean
-}
-
 /** 预算配置（Sprint 财务中心）：monthlyTotal = 0 表示不限制 */
 export interface BudgetConfig {
   monthlyTotal: number
@@ -300,8 +299,10 @@ export interface AppState {
   environment: EnvironmentConfig
   voice: VoiceConfig
   voiceModel: VoiceModelConfig
-  /** 主动问候开关 */
+  /** 主动行为配置（Batch F：开关、勿扰、每日上限、忽略降频） */
   proactive: ProactiveConfig
+  /** 桌面集成设置（Batch F：托盘/自启/快捷输入快捷键） */
+  desktop: DesktopSettings
   /** 总预算 / 分类预算 */
   budgets: BudgetConfig
   /** 攒钱目标列表 */
@@ -313,11 +314,14 @@ export interface AppState {
   /** 角色档案表；key 是稳定 id，切换时只改 currentCharacterId */
   characters: Record<string, CharacterProfile>
   currentCharacterId: string
-  /**
-   * 上次主动问候的时间戳（毫秒）。
-   * 持久化的意义：重启应用后 2 小时冷却仍然有效，不会一开机就被问候。
-   */
+  /** 用户最近一次真实交互的时间（毫秒）；只由用户操作更新。 */
   lastActiveInteractionTime: number
+  /**
+   * 上次主动问候的时间（毫秒）。
+   * 与 lastActiveInteractionTime 分离：主动问候只更新本字段，
+   * 避免把“主动问候”误判成“用户刚刚交互”。
+   */
+  lastProactiveGreetingAt: number
   /**
    * 前端最近错误日志缓存（Sprint 8.1）。
    *
@@ -338,6 +342,8 @@ export interface AppState {
   expensePanelOpen: boolean
   /** 财务图表刷新令牌：AI 触发时自增，面板已打开也会重新拉数 */
   expensePanelRefreshKey: number
+  /** 今日面板数据刷新令牌；不持久化 */
+  todayRefreshKey: number
   updateAi: (payload: Partial<AppState['ai']>) => void
   setAiKeyStatus: (status: AiKeyStatus) => void
   setSilentMode: (silent: boolean) => void
@@ -370,8 +376,13 @@ export interface AppState {
   setUpdateStatus: (status: UpdateStatus, version?: string | null) => void
   setCurrentMedia: (media: MediaInfo) => void
   updateProactive: (payload: Partial<AppState['proactive']>) => void
-  /** 记录一次主动问候；不传时间戳时用当前时间 */
+  updateDesktop: (payload: Partial<DesktopSettings>) => void
+  /** 记录一次用户真实交互；不传时间戳时用当前时间 */
   markActiveInteraction: (at?: number) => void
+  /** 记录一次主动问候（仅更新 lastProactiveGreetingAt） */
+  markProactiveGreeting: (at?: number) => void
+  /** 通知今日面板在数据变化后重新拉取 */
+  bumpTodayRefresh: () => void
   /** 更新预算；金额统一取两位小数并禁止负数 */
   updateBudgets: (payload: Partial<BudgetConfig>) => void
   /** 清空全部预算（UI 负责二次确认） */
@@ -401,7 +412,9 @@ export type PersistedAppState = Pick<
   | 'environment'
   | 'voiceModel'
   | 'proactive'
+  | 'desktop'
   | 'lastActiveInteractionTime'
+  | 'lastProactiveGreetingAt'
   | 'budgets'
   | 'savingGoals'
   | 'localReminders'
@@ -417,6 +430,8 @@ export const PERSIST_KEY = 'ai-butler-storage'
  * v3 起 ai.apiKey 移出 store（旧 Key 暂存后导入主进程 secureStore），角色补兜底句；
  * v4 起新增持久化 localReminders（Batch B 本地提醒）；Batch C 起它只是
  * 一次性迁移到 DB reminders 的 legacy 队列，不再接收新提醒。
+ * Batch F 新增 proactive 子字段、desktop 块与 lastProactiveGreetingAt，但不升版本号：
+ * 继续用 v4 的 merge 兼容旧存档（按缺失新字段识别升级并迁移交互时间）。
  */
 const PERSIST_VERSION = 4
 
@@ -561,10 +576,6 @@ const DEFAULT_VOICE_MODEL: VoiceModelConfig = {
   bargeIn: true,
 }
 
-const DEFAULT_PROACTIVE: ProactiveConfig = {
-  enabled: false,
-}
-
 const DEFAULT_BUDGETS: BudgetConfig = {
   monthlyTotal: 0,
   categoryLimits: {},
@@ -612,8 +623,10 @@ function createInitialPersistedState(): PersistedAppState {
     layout: { ...DEFAULT_LAYOUT, particle: { ...DEFAULT_PARTICLE } },
     environment: { ...DEFAULT_ENVIRONMENT },
     voiceModel: { ...DEFAULT_VOICE_MODEL },
-    proactive: { ...DEFAULT_PROACTIVE },
+    proactive: createDefaultProactiveConfig(),
+    desktop: { ...DEFAULT_DESKTOP_SETTINGS },
     lastActiveInteractionTime: 0,
+    lastProactiveGreetingAt: 0,
     budgets: { monthlyTotal: DEFAULT_BUDGETS.monthlyTotal, categoryLimits: {} },
     savingGoals: [],
     localReminders: [],
@@ -992,16 +1005,71 @@ function mergeVoiceModel(persisted: unknown): VoiceModelConfig {
   }
 }
 
-/** 主动问候配置：只认布尔值，旧存档没有该块时回落默认关闭 */
-function mergeProactive(persisted: unknown): ProactiveConfig {
+/** 桌面集成设置：逐字段类型校验；快捷键形状由主进程校验并回落。 */
+function mergeDesktop(persisted: unknown): DesktopSettings {
   if (!isRecord(persisted)) {
-    return { ...DEFAULT_PROACTIVE }
+    return { ...DEFAULT_DESKTOP_SETTINGS }
+  }
+  const shortcut = persisted['quickInputShortcut']
+  const normalizedShortcut =
+    typeof shortcut === 'string' ? shortcut.trim().slice(0, 80) : ''
+  return {
+    closeToTray:
+      typeof persisted['closeToTray'] === 'boolean'
+        ? persisted['closeToTray']
+        : DEFAULT_DESKTOP_SETTINGS.closeToTray,
+    launchAtLogin:
+      typeof persisted['launchAtLogin'] === 'boolean'
+        ? persisted['launchAtLogin']
+        : DEFAULT_DESKTOP_SETTINGS.launchAtLogin,
+    quickInputShortcut:
+      normalizedShortcut.length > 0
+        ? normalizedShortcut
+        : DEFAULT_DESKTOP_SETTINGS.quickInputShortcut,
+  }
+}
+
+export interface InteractionTimestampState {
+  lastActiveInteractionTime: number
+  lastProactiveGreetingAt: number
+}
+
+/**
+ * Batch F 兼容迁移：
+ * - 旧存档只有 lastActiveInteractionTime，它实际记录的是“上次主动问候”；
+ * - 新字段 lastProactiveGreetingAt 承接旧值；
+ * - 旧字段保留并设为迁移时刻 now，避免升级后立刻被主动问候；
+ * - 新存档已有 lastProactiveGreetingAt 时按原值读取，不再重复迁移。
+ *
+ * 不升 PERSIST_VERSION，所以用“新字段是否缺失”识别旧数据。
+ */
+export function mergeInteractionTimestamps(
+  persisted: unknown,
+  now: number,
+): InteractionTimestampState {
+  if (!isRecord(persisted)) {
+    return { lastActiveInteractionTime: 0, lastProactiveGreetingAt: 0 }
+  }
+  const oldActive = Math.max(
+    0,
+    Math.trunc(pickFiniteNumber(persisted['lastActiveInteractionTime'], 0)),
+  )
+  const hasProactiveField = 'lastProactiveGreetingAt' in persisted
+  if (!hasProactiveField) {
+    const hasOldField = 'lastActiveInteractionTime' in persisted
+    return {
+      lastActiveInteractionTime: hasOldField
+        ? Math.max(0, Math.trunc(Number.isFinite(now) ? now : 0))
+        : 0,
+      lastProactiveGreetingAt: oldActive,
+    }
   }
   return {
-    enabled:
-      typeof persisted['enabled'] === 'boolean'
-        ? persisted['enabled']
-        : DEFAULT_PROACTIVE.enabled,
+    lastActiveInteractionTime: oldActive,
+    lastProactiveGreetingAt: Math.max(
+      0,
+      Math.trunc(pickFiniteNumber(persisted['lastProactiveGreetingAt'], 0)),
+    ),
   }
 }
 
@@ -1346,7 +1414,9 @@ const persistOptions: PersistOptions<AppState, PersistedAppState> = {
     environment: state.environment,
     voiceModel: state.voiceModel,
     proactive: state.proactive,
+    desktop: state.desktop,
     lastActiveInteractionTime: state.lastActiveInteractionTime,
+    lastProactiveGreetingAt: state.lastProactiveGreetingAt,
     budgets: state.budgets,
     savingGoals: state.savingGoals,
     localReminders: state.localReminders,
@@ -1362,6 +1432,7 @@ const persistOptions: PersistOptions<AppState, PersistedAppState> = {
     const characters = mergeCharacters(persisted['characters'], ai.prompt, model.path)
     const currentCharacterId = resolveCharacterId(persisted['currentCharacterId'], characters)
     const activeCharacter = characters[currentCharacterId] ?? DEFAULT_CHARACTER
+    const interaction = mergeInteractionTimestamps(persisted, Date.now())
     return {
       ...currentState,
       // 当前角色是模型 / 人设的唯一权威来源，避免两者在旧存档里不一致
@@ -1370,11 +1441,10 @@ const persistOptions: PersistOptions<AppState, PersistedAppState> = {
       layout: mergeLayout(persisted['layout']),
       environment: mergeEnvironment(persisted['environment']),
       voiceModel: mergeVoiceModel(persisted['voiceModel']),
-      proactive: mergeProactive(persisted['proactive']),
-      lastActiveInteractionTime: Math.max(
-        0,
-        pickFiniteNumber(persisted['lastActiveInteractionTime'], 0),
-      ),
+      proactive: sanitizeProactiveConfig(persisted['proactive']),
+      desktop: mergeDesktop(persisted['desktop']),
+      lastActiveInteractionTime: interaction.lastActiveInteractionTime,
+      lastProactiveGreetingAt: interaction.lastProactiveGreetingAt,
       budgets: mergeBudgets(persisted['budgets']),
       savingGoals: mergeSavingGoals(persisted['savingGoals']),
       localReminders: mergeLocalReminders(persisted['localReminders']),
@@ -1398,6 +1468,7 @@ export const useAppStore = create<AppState>()(
       weatherSuggestion: null,
       expensePanelOpen: false,
       expensePanelRefreshKey: 0,
+      todayRefreshKey: 0,
       updateAi: (payload) =>
         set((state) => ({
           ai: { ...state.ai, ...payload },
@@ -1449,6 +1520,7 @@ export const useAppStore = create<AppState>()(
           weatherSuggestion: null,
           expensePanelOpen: false,
           expensePanelRefreshKey: 0,
+          todayRefreshKey: 0,
         }),
       setWeatherSuggestion: (suggestion) => set({ weatherSuggestion: suggestion }),
       setExpensePanelOpen: (open) => set({ expensePanelOpen: open }),
@@ -1492,13 +1564,46 @@ export const useAppStore = create<AppState>()(
         })
       },
       updateProactive: (payload) =>
+        set((state) => {
+          const nextQuietHours =
+            payload.quietHours === undefined
+              ? state.proactive.quietHours
+              : { ...state.proactive.quietHours, ...payload.quietHours }
+          const nextDailyLimits =
+            payload.dailyLimits === undefined
+              ? state.proactive.dailyLimits
+              : { ...state.proactive.dailyLimits, ...payload.dailyLimits }
+          return {
+            proactive: sanitizeProactiveConfig({
+              ...state.proactive,
+              ...payload,
+              quietHours: nextQuietHours,
+              dailyLimits: nextDailyLimits,
+            }),
+          }
+        }),
+      updateDesktop: (payload) =>
         set((state) => ({
-          proactive: { ...state.proactive, ...payload },
+          desktop: mergeDesktop({ ...state.desktop, ...payload }),
         })),
       markActiveInteraction: (at = Date.now()) =>
-        set({
-          lastActiveInteractionTime: Math.max(0, Math.trunc(at)),
-        }),
+        set((state) => ({
+          lastActiveInteractionTime: Math.max(
+            state.lastActiveInteractionTime,
+            Math.max(0, Math.trunc(at)),
+          ),
+        })),
+      markProactiveGreeting: (at = Date.now()) =>
+        set((state) => ({
+          lastProactiveGreetingAt: Math.max(
+            state.lastProactiveGreetingAt,
+            Math.max(0, Math.trunc(at)),
+          ),
+        })),
+      bumpTodayRefresh: () =>
+        set((state) => ({
+          todayRefreshKey: state.todayRefreshKey + 1,
+        })),
       updateBudgets: (payload) =>
         set((state) => ({
           budgets: {

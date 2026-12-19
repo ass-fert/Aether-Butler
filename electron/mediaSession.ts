@@ -33,6 +33,8 @@ const RESTART_MAX_MS = 30_000
 /** 日志限流：脚本每 10 秒重试一次，不要刷满主日志 */
 const ERROR_LOG_INTERVAL_MS = 60_000
 const MAX_TEXT_LENGTH = 200
+/** 全屏探测超过这个时间没有更新，就认为 PowerShell 通道已不可用并降级。 */
+const SHELL_PROBE_MAX_AGE_MS = 90_000
 
 const PS_HEADER = `
 $ErrorActionPreference = 'Stop'
@@ -57,21 +59,60 @@ function Await-Async($WinRtTask, $ResultType) {
 `
 
 const PS_POLL_SCRIPT = `${PS_HEADER}
+$shellProbeAvailable = $false
+try {
+  Add-Type -TypeDefinition @'
+  using System;
+  using System.Runtime.InteropServices;
+  public static class ButlerShellNotificationState {
+    [DllImport("shell32.dll")]
+    public static extern int SHQueryUserNotificationState(out int state);
+  }
+'@
+  $shellProbeAvailable = $true
+} catch {
+  $shellProbeAvailable = $false
+}
+function Get-ShellNotificationState {
+  if (-not $shellProbeAvailable) {
+    return -1
+  }
+  try {
+    $probeState = 0
+    $probeHr = [ButlerShellNotificationState]::SHQueryUserNotificationState([ref]$probeState)
+    if ($probeHr -ne 0) {
+      return -1
+    }
+    return [int]$probeState
+  } catch {
+    return -1
+  }
+}
+$fullscreenCounter = 0
 $manager = $null
 while ($null -eq $manager) {
   try {
     $manager = Await-Async ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
   } catch {
-    Write-JsonLine (@{ available = $false; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress)
+    $shellState = Get-ShellNotificationState
+    Write-JsonLine (@{ available = $false; error = [string]$_.Exception.Message; shellState = $shellState } | ConvertTo-Json -Compress)
     Start-Sleep -Seconds 10
   }
 }
 
 while ($true) {
+  $shellState = $null
+  if (($fullscreenCounter % 30) -eq 0) {
+    $shellState = Get-ShellNotificationState
+  }
   try {
     $session = $manager.GetCurrentSession()
     if ($null -eq $session) {
-      Write-JsonLine '{"available":false}'
+      if ($null -ne $shellState) {
+        Write-JsonLine (@{ available = $false; shellState = $shellState } | ConvertTo-Json -Compress)
+      } else {
+        Write-JsonLine '{"available":false}'
+      }
     } else {
       $props = Await-Async ($session.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
       $playback = $session.GetPlaybackInfo()
@@ -83,11 +124,15 @@ while ($true) {
         playbackStatus = [int]$playback.PlaybackStatus
         sourceAppId = [string]$session.SourceAppUserModelId
       }
+      if ($null -ne $shellState) {
+        $payload['shellState'] = $shellState
+      }
       Write-JsonLine ($payload | ConvertTo-Json -Compress)
     }
   } catch {
     Write-JsonLine (@{ available = $false; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress)
   }
+  $fullscreenCounter += 1
   Start-Sleep -Milliseconds 1000
 }
 `
@@ -206,6 +251,8 @@ let restartTimer: NodeJS.Timeout | null = null
 let restartDelay = RESTART_BASE_MS
 let lastErrorLogAt = 0
 let controlChain: Promise<void> = Promise.resolve()
+let shellProbeState: number | null = null
+let shellProbeUpdatedAt = 0
 
 function logThrottled(message: string, detail: string): void {
   const now = Date.now()
@@ -244,6 +291,15 @@ function parseMediaLine(line: string): MediaInfo | null {
   }
   if (!isRecord(parsed)) {
     return null
+  }
+
+  const rawShellState = parsed['shellState']
+  if (
+    typeof rawShellState === 'number' &&
+    Number.isInteger(rawShellState)
+  ) {
+    shellProbeState = rawShellState
+    shellProbeUpdatedAt = Date.now()
   }
 
   const errorText = typeof parsed['error'] === 'string' ? parsed['error'].trim() : ''
@@ -332,6 +388,8 @@ function startPoller(): void {
 
   poller = child
   pollBuffer = ''
+  shellProbeState = null
+  shellProbeUpdatedAt = 0
   let stderrTail = ''
 
   child.stdout?.on('data', (data: Buffer) => {
@@ -466,6 +524,41 @@ export function getMediaSnapshot(): MediaInfo {
     ...currentMedia,
     supported,
     available: supported && currentMedia.available,
+  }
+}
+
+export interface ShellNotificationProbe {
+  supported: boolean
+  available: boolean
+  fullscreen: boolean
+  updatedAt: number
+  degraded: boolean
+}
+
+/**
+ * 复用媒体轮询的 PowerShell 进程查询 Windows Shell 通知状态。
+ *
+ * QUNS_RUNNING_D3D_FULL_SCREEN(3) 与 QUNS_PRESENTATION_MODE(4) 视为全屏；
+ * 非 Windows、PowerShell 失败、增补查询脚本失败或结果过期都标 degraded，
+ * 由 fullscreenDetector 回落到 Electron 近似，绝不能因此拒绝所有主动行为。
+ */
+export function getShellNotificationProbe(): ShellNotificationProbe {
+  const now = Date.now()
+  const fresh =
+    shellProbeState !== null &&
+    now - shellProbeUpdatedAt <= SHELL_PROBE_MAX_AGE_MS
+  const available =
+    process.platform === 'win32' &&
+    supported &&
+    fresh &&
+    shellProbeState !== null &&
+    shellProbeState > 0
+  return {
+    supported: process.platform === 'win32',
+    available,
+    fullscreen: available && (shellProbeState === 3 || shellProbeState === 4),
+    updatedAt: shellProbeUpdatedAt,
+    degraded: !available,
   }
 }
 

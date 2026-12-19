@@ -34,12 +34,19 @@ import {
   type LocalCommand,
   type LocalCommandSource,
 } from '@/core/localCommandRouter'
+import {
+  buildFocusEndedFeedback,
+  clearFocusSession,
+  setFocusSession,
+} from '@/core/focusState'
+import { dispatchQuickInput } from '@/core/quickInputRoute'
 import { isTtsSupported, ttsService } from '@/core/ttsService'
 import { wrapUntrustedData, type UntrustedSource } from '@/core/untrustedData'
 import { useVoiceEngine } from '@/core/useVoiceEngine'
 import { useAppStore } from '@/store/useAppStore'
 import type {
   FocusCancelResult,
+  FocusEndedPayload,
   FocusStartResult,
   IpcResult,
   ReminderMissedPayload,
@@ -194,6 +201,8 @@ export interface ChatPipeline {
     source: 'text' | 'voice',
     provenance?: UntrustedSource,
   ) => Promise<void>
+  /** 快捷输入条命中本地命令时执行；未命中返回 false，不进入 LLM */
+  submitQuickLocalCommand: (text: string) => Promise<boolean>
   runConversation: (rawText: string, provenance?: UntrustedSource) => void
   handleSendMessage: (text: string, provenance?: UntrustedSource) => void
   handleToggleVoice: () => void
@@ -201,6 +210,8 @@ export interface ChatPipeline {
   handleBargeIn: () => void
   /** 停止当前生成（保留半截文本并标记“已停止”，不产生错误卡片） */
   stopGeneration: () => void
+  /** 取消当前专注（今日面板按钮） */
+  cancelFocus: () => Promise<void>
   /** 撤销一条本地命令回执；幂等，成功后把回执标记为已撤销并弹出 Toast */
   undoReceipt: (receiptId: string) => Promise<void>
   /** 提醒回执的推迟/关闭等按钮动作 */
@@ -295,6 +306,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         }),
       )
       showCommandToast(result.message ?? '已撤销', 'success')
+      useAppStore.getState().bumpTodayRefresh()
     },
     [showCommandToast],
   )
@@ -333,6 +345,8 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       if (outcome.message !== undefined) {
         showCommandToast(outcome.message, 'success')
       }
+      // 回执动作可能改库（完成待办、延后提醒、取消专注等）；今日面板按需刷新。
+      useAppStore.getState().bumpTodayRefresh()
     },
     [showCommandToast],
   )
@@ -385,6 +399,8 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       if (options.appendConfirmation === true && result.confirmation !== undefined) {
         appendAssistantMessage(result.confirmation, 'never')
       }
+      // 本地命令或 AI 任务动作可能写库；通知今日面板按需刷新。
+      useAppStore.getState().bumpTodayRefresh()
     },
     [appendAssistantMessage],
   )
@@ -401,6 +417,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
 
   const handleLive2DInteraction = useCallback(
     (dialogue: string): void => {
+      useAppStore.getState().markActiveInteraction()
       appendAssistantMessage(dialogue, 'voice-enabled')
     },
     [appendAssistantMessage],
@@ -457,8 +474,8 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     }
   }
 
-  /** 提醒事件不是语音命令命中，但同样遵守静默闸门：非静默时播报固定摘要 */
-  const speakReminderSummary = (text: string): void => {
+  /** 事件摘要的固定 TTS：遵守静默闸门，非静默时播报（语音开关关闭时也播报事件摘要） */
+  const speakNonSilentSummary = (text: string): void => {
     const state = useAppStore.getState()
     if (state.silentMode || !isTtsSupported()) {
       return
@@ -529,7 +546,8 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       },
     )
     appendSystemReceipt(receipt)
-    speakReminderSummary(receipt.summary)
+    useAppStore.getState().bumpTodayRefresh()
+    speakNonSilentSummary(receipt.summary)
   }
 
   const handleReminderMissedEvent = (payload: ReminderMissedPayload): void => {
@@ -588,7 +606,8 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     receiptActionRegistryRef.current.set(`${receipt.id}:snooze_10m`, () => runAll('snooze'))
     receiptActionRegistryRef.current.set(`${receipt.id}:dismiss`, () => runAll('dismiss'))
     appendSystemReceipt(receipt)
-    speakReminderSummary(receipt.summary)
+    useAppStore.getState().bumpTodayRefresh()
+    speakNonSilentSummary(receipt.summary)
   }
 
   // 提醒事件订阅：preload 会缓存尚无订阅者时到达的事件，避免启动首屏丢失 missed
@@ -607,6 +626,24 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       offTriggered()
       offMissed()
     }
+  }, [])
+
+  // 专注结束：主进程已经发过系统通知；渲染层补回执与非静默 TTS。
+  useEffect(() => {
+    const api = window.electronAPI?.focus
+    if (api === undefined) {
+      return
+    }
+    return api.onEnded((payload: FocusEndedPayload) => {
+      clearFocusSession()
+      const feedback = buildFocusEndedFeedback(
+        createMessageId('focus-ended'),
+        payload.minutes,
+      )
+      appendSystemReceipt(feedback.receipt)
+      speakNonSilentSummary(feedback.ttsText)
+      useAppStore.getState().bumpTodayRefresh()
+    })
   }, [])
 
   const feedTts = (partial: string): void => {
@@ -868,13 +905,25 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         if (bridge === undefined) {
           return { ok: false, message: '无法与主进程通信，请重试。' }
         }
-        return bridge.focus.start(minutes)
+        const result = await bridge.focus.start(minutes)
+        if (result.ok) {
+          setFocusSession({
+            startedAt: result.startedAt,
+            endsAt: result.endsAt,
+            minutes: result.minutes,
+          })
+        }
+        return result
       },
       focusCancel: async (): Promise<FocusCancelResult> => {
         if (bridge === undefined) {
           return { ok: false, cancelled: false }
         }
-        return bridge.focus.cancel()
+        const result = await bridge.focus.cancel()
+        if (result.ok && result.cancelled) {
+          clearFocusSession()
+        }
+        return result
       },
       now: () => Date.now(),
       setSilentMode: (silent) => {
@@ -926,6 +975,26 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     presentCommandResult(result, { appendConfirmation: true })
   }
 
+  const submitQuickLocalCommand = async (text: string): Promise<boolean> => {
+    const state = useAppStore.getState()
+    const activeCharacter = state.characters[state.currentCharacterId]
+    const result = await dispatchQuickInput(
+      text,
+      {
+        now: new Date(),
+        characterName: activeCharacter?.name,
+        source: 'text',
+      },
+      {
+        executeLocal: async (command): Promise<void> => {
+          state.markActiveInteraction()
+          await handleLocalCommand(command, command.rawText, undefined, 'text')
+        },
+      },
+    )
+    return result === 'local'
+  }
+
   const submitUserInput = async (
     rawText: string,
     source: 'text' | 'voice',
@@ -936,6 +1005,8 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       return
     }
 
+    // 文本、语音、LAN、快捷输入最终都经过这里；记录真实用户交互。
+    useAppStore.getState().markActiveInteraction()
     dispatchInputGuardRef.current = true
     try {
       const result = aggregatePluginResults(
@@ -1167,6 +1238,29 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     void submitUserInput(text, 'text', provenance)
   }
 
+  const cancelFocus = useCallback(async (): Promise<void> => {
+    const bridge = typeof window === 'undefined' ? undefined : window.electronAPI
+    if (bridge === undefined) {
+      return
+    }
+    useAppStore.getState().markActiveInteraction()
+    try {
+      const result = await bridge.focus.cancel()
+      if (!result.ok) {
+        addSystemMessage('取消专注失败，请稍后重试。')
+        return
+      }
+      if (result.cancelled) {
+        clearFocusSession()
+        addSystemMessage('⏱️ 已取消专注')
+      }
+    } catch (error: unknown) {
+      addSystemMessage(
+        `取消专注失败：${error instanceof Error ? error.message : '请稍后重试。'}`,
+      )
+    }
+  }, [addSystemMessage])
+
   const handleBargeIn = useCallback((): void => {
     interruptVoice(true)
   }, [interruptVoice])
@@ -1210,12 +1304,14 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     appendAssistantMessage,
     handleLive2DInteraction,
     submitUserInput,
+    submitQuickLocalCommand,
     runConversation,
     handleSendMessage,
     handleToggleVoice,
     handleOpenVoiceModelDir,
     handleBargeIn,
     stopGeneration,
+    cancelFocus,
     undoReceipt,
     handleReceiptAction,
     commandToast,
