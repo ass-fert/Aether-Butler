@@ -447,6 +447,11 @@ const DB_ACTIONS: readonly DbAction[] = [
   'delete_task',
   'complete_task',
   'reopen_task',
+  'add_reminder',
+  'delete_reminder',
+  'list_reminders',
+  'mark_reminder_notified',
+  'snooze_reminder',
 ]
 
 function isDbAction(value: unknown): value is DbAction {

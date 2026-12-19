@@ -7,6 +7,11 @@ import type {
   DbAction,
   DbStatus,
   IpcResult,
+  RecordSource,
+  ReminderRecord,
+  TaskPriority,
+  TaskRecord,
+  TaskType,
 } from '../shared/ipc'
 import { migrateDatabase } from './dbMigrations'
 
@@ -59,14 +64,11 @@ export interface TaskInput {
   title: string
   /** ISO 字符串或 HH:mm；缺省用当前时间 */
   startTime?: string
-}
-
-export interface TaskRecord {
-  id: number
-  title: string
-  startTime: string
-  status: 'pending' | 'completed'
-  createdAt: number
+  type?: TaskType
+  /** 到期时间（毫秒）；C 只做存储/展示，不参与提醒调度 */
+  dueAt?: number | null
+  priority?: TaskPriority
+  source?: RecordSource
 }
 
 function toMessage(error: unknown): string {
@@ -75,6 +77,148 @@ function toMessage(error: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+const TASK_TYPES: readonly TaskType[] = ['todo', 'event']
+const TASK_PRIORITIES: readonly TaskPriority[] = ['low', 'normal', 'high']
+const RECORD_SOURCES: readonly RecordSource[] = [
+  'text',
+  'voice',
+  'lan',
+  'clipboard',
+  'plugin',
+  'ai',
+]
+
+function isTaskType(value: unknown): value is TaskType {
+  return typeof value === 'string' && TASK_TYPES.some((candidate) => candidate === value)
+}
+
+function isTaskPriority(value: unknown): value is TaskPriority {
+  return typeof value === 'string' && TASK_PRIORITIES.some((candidate) => candidate === value)
+}
+
+function isRecordSource(value: unknown): value is RecordSource {
+  return typeof value === 'string' && RECORD_SOURCES.some((candidate) => candidate === value)
+}
+
+function parseOptionalTaskType(value: unknown): TaskType {
+  if (value === undefined || value === null) {
+    return 'todo'
+  }
+  if (!isTaskType(value)) {
+    throw new Error('待办类型必须是 todo 或 event')
+  }
+  return value
+}
+
+function parseOptionalTaskPriority(value: unknown): TaskPriority {
+  if (value === undefined || value === null) {
+    return 'normal'
+  }
+  if (!isTaskPriority(value)) {
+    throw new Error('待办优先级必须是 low / normal / high')
+  }
+  return value
+}
+
+function parseOptionalDueAt(value: unknown): number | null {
+  if (value === undefined || value === null) {
+    return null
+  }
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value <= 0
+  ) {
+    throw new Error('dueAt 必须是正整数毫秒时间戳')
+  }
+  return value
+}
+
+function parseOptionalSource(value: unknown): RecordSource | null {
+  if (value === undefined || value === null) {
+    return null
+  }
+  if (!isRecordSource(value)) {
+    throw new Error('source 不是受支持的来源')
+  }
+  return value
+}
+
+function parseOptionalCreatedAt(value: unknown): number | undefined {
+  if (value === undefined || value === null) {
+    return undefined
+  }
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value < 0
+  ) {
+    throw new Error('createdAt 必须是非负整数毫秒时间戳')
+  }
+  return value
+}
+
+function parsePositiveTimestamp(value: unknown, field: string): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    !Number.isInteger(value) ||
+    value <= 0
+  ) {
+    throw new Error(`${field} 必须是正整数毫秒时间戳`)
+  }
+  return value
+}
+
+function parseReminderId(input: unknown): string {
+  if (!isRecord(input)) {
+    throw new Error('提醒参数必须是对象')
+  }
+  const rawId = input['id']
+  if (typeof rawId !== 'string') {
+    throw new Error('提醒 id 必须是字符串')
+  }
+  const id = rawId.trim()
+  if (id.length === 0 || id.length > 80) {
+    throw new Error('提醒 id 长度必须在 1~80 之间')
+  }
+  return id
+}
+
+function parseReminderTitle(input: Record<string, unknown>): string {
+  const rawTitle = input['title']
+  if (typeof rawTitle !== 'string') {
+    throw new Error('提醒标题必须是字符串')
+  }
+  const title = rawTitle.trim()
+  const length = Array.from(title).length
+  if (length === 0) {
+    throw new Error('提醒标题不能为空')
+  }
+  if (length > 120) {
+    throw new Error('提醒标题不能超过 120 个字符')
+  }
+  return title
+}
+
+function parseReminderDueAt(input: Record<string, unknown>): number {
+  const dueAt = parseOptionalDueAt(input['dueAt'])
+  if (dueAt === null) {
+    throw new Error('提醒时间不能为空')
+  }
+  return dueAt
+}
+
+function parseNotifiedAt(input: Record<string, unknown>): number {
+  const raw = input['notifiedAt']
+  if (raw === undefined || raw === null) {
+    return Date.now()
+  }
+  return parsePositiveTimestamp(raw, 'notifiedAt')
 }
 
 /** 本地日期 YYYY-MM-DD（不能用 toISOString：那是 UTC，东八区凌晨会串到前一天） */
@@ -181,6 +325,26 @@ interface TaskRow {
   startTime: string
   status: string
   created_at: number
+  type: string | null
+  due_at: number | null
+  remind_at: number | null
+  priority: string | null
+  source: string | null
+  deleted_at: number | null
+  updated_at: number | null
+}
+
+interface ReminderRow {
+  id: string
+  title: string
+  due_at: number
+  repeat_rule: string | null
+  notified_at: number | null
+  snoozed_until: number | null
+  source: string | null
+  created_at: number
+  deleted_at: number | null
+  updated_at: number
 }
 
 function mapExpense(row: ExpenseRow): ExpenseRecord {
@@ -201,6 +365,46 @@ function mapTask(row: TaskRow): TaskRecord {
     startTime: row.startTime,
     status: row.status === 'completed' ? 'completed' : 'pending',
     createdAt: row.created_at,
+    type: isTaskType(row.type) ? row.type : 'todo',
+    dueAt: typeof row.due_at === 'number' && Number.isFinite(row.due_at) ? row.due_at : null,
+    remindAt:
+      typeof row.remind_at === 'number' && Number.isFinite(row.remind_at)
+        ? row.remind_at
+        : null,
+    priority: isTaskPriority(row.priority) ? row.priority : 'normal',
+    source: isRecordSource(row.source) ? row.source : null,
+    updatedAt:
+      typeof row.updated_at === 'number' && Number.isFinite(row.updated_at)
+        ? row.updated_at
+        : row.created_at,
+    deletedAt:
+      typeof row.deleted_at === 'number' && Number.isFinite(row.deleted_at)
+        ? row.deleted_at
+        : null,
+  }
+}
+
+function mapReminder(row: ReminderRow): ReminderRecord {
+  return {
+    id: row.id,
+    title: row.title,
+    dueAt: row.due_at,
+    repeatRule: typeof row.repeat_rule === 'string' ? row.repeat_rule : null,
+    notifiedAt:
+      typeof row.notified_at === 'number' && Number.isFinite(row.notified_at)
+        ? row.notified_at
+        : null,
+    snoozedUntil:
+      typeof row.snoozed_until === 'number' && Number.isFinite(row.snoozed_until)
+        ? row.snoozed_until
+        : null,
+    source: isRecordSource(row.source) ? row.source : null,
+    createdAt: row.created_at,
+    deletedAt:
+      typeof row.deleted_at === 'number' && Number.isFinite(row.deleted_at)
+        ? row.deleted_at
+        : null,
+    updatedAt: row.updated_at,
   }
 }
 
@@ -360,11 +564,17 @@ export function addTask(input: unknown): TaskRecord {
       ? rawStart.trim()
       : new Date().toTimeString().slice(0, 5)
 
+  const type = parseOptionalTaskType(input['type'])
+  const dueAt = parseOptionalDueAt(input['dueAt'])
+  const priority = parseOptionalTaskPriority(input['priority'])
+  const source = parseOptionalSource(input['source'])
   const now = Date.now()
   const statement = requireDb().prepare(
-    'INSERT INTO tasks (title, startTime, status, created_at) VALUES (?, ?, ?, ?)',
+    `INSERT INTO tasks
+      (title, startTime, status, created_at, type, due_at, remind_at, priority, source, deleted_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, ?)`,
   )
-  const result = statement.run(title, startTime, 'pending', now)
+  const result = statement.run(title, startTime, 'pending', now, type, dueAt, priority, source, now)
 
   return {
     id: Number(result.lastInsertRowid),
@@ -372,15 +582,25 @@ export function addTask(input: unknown): TaskRecord {
     startTime,
     status: 'pending',
     createdAt: now,
+    type,
+    dueAt,
+    remindAt: null,
+    priority,
+    source,
+    updatedAt: now,
+    deletedAt: null,
   }
 }
 
-/** 查今天的日程：按 startTime 升序 */
+/** 查今天的日程：按 startTime 升序；软删除的条目不可见 */
 export function getTodayTasks(): TaskRecord[] {
   const today = getLocalDateString()
   const rows = requireDb()
     .prepare(
-      'SELECT id, title, startTime, status, created_at FROM tasks ORDER BY startTime ASC, id ASC',
+      `SELECT id, title, startTime, status, created_at, type, due_at, remind_at, priority, source, deleted_at, updated_at
+       FROM tasks
+       WHERE deleted_at IS NULL
+       ORDER BY startTime ASC, id ASC`,
     )
     .all() as TaskRow[]
 
@@ -414,25 +634,128 @@ export function deleteExpenseRecord(input: unknown): { changed: boolean } {
   return { changed: result.changes > 0 }
 }
 
-/** 删除待办/日程；id 不存在视为幂等成功 */
+/** 软删除待办/日程（tombstone）；id 不存在或已删除视为幂等成功 */
 export function deleteTaskRecord(input: unknown): { changed: boolean } {
-  const result = requireDb().prepare('DELETE FROM tasks WHERE id = ?').run(parseRecordId(input))
+  const now = Date.now()
+  const result = requireDb()
+    .prepare('UPDATE tasks SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL')
+    .run(now, now, parseRecordId(input))
   return { changed: result.changes > 0 }
 }
 
 /** 完成任务（status → completed）；已完成的重复调用幂等 */
 export function completeTaskRecord(input: unknown): { changed: boolean } {
+  const now = Date.now()
   const result = requireDb()
-    .prepare("UPDATE tasks SET status = 'completed' WHERE id = ? AND status <> 'completed'")
-    .run(parseRecordId(input))
+    .prepare(
+      "UPDATE tasks SET status = 'completed', updated_at = ? WHERE id = ? AND deleted_at IS NULL AND status <> 'completed'",
+    )
+    .run(now, parseRecordId(input))
   return { changed: result.changes > 0 }
 }
 
 /** 撤销“完成任务”（status → pending）；已 pending 的重复调用幂等 */
 export function reopenTaskRecord(input: unknown): { changed: boolean } {
+  const now = Date.now()
   const result = requireDb()
-    .prepare("UPDATE tasks SET status = 'pending' WHERE id = ? AND status <> 'pending'")
-    .run(parseRecordId(input))
+    .prepare(
+      "UPDATE tasks SET status = 'pending', updated_at = ? WHERE id = ? AND deleted_at IS NULL AND status <> 'pending'",
+    )
+    .run(now, parseRecordId(input))
+  return { changed: result.changes > 0 }
+}
+
+/** 添加提醒：id 幂等；已有记录（含软删除 tombstone）不会被覆盖或复活 */
+export function addReminderRecord(input: unknown): ReminderRecord {
+  if (!isRecord(input)) {
+    throw new Error('提醒参数必须是对象')
+  }
+  const id = parseReminderId(input)
+  const title = parseReminderTitle(input)
+  const dueAt = parseReminderDueAt(input)
+  const source = parseOptionalSource(input['source'])
+  const createdAtInput = parseOptionalCreatedAt(input['createdAt'])
+  const now = Date.now()
+  const createdAt = createdAtInput ?? now
+  const dbConnection = requireDb()
+
+  dbConnection
+    .prepare(
+      `INSERT INTO reminders
+        (id, title, due_at, repeat_rule, notified_at, snoozed_until, source, created_at, deleted_at, updated_at)
+       VALUES (?, ?, ?, NULL, NULL, NULL, ?, ?, NULL, ?)
+       ON CONFLICT(id) DO NOTHING`,
+    )
+    .run(id, title, dueAt, source, createdAt, createdAt)
+
+  const row = dbConnection
+    .prepare(
+      `SELECT id, title, due_at, repeat_rule, notified_at, snoozed_until, source, created_at, deleted_at, updated_at
+       FROM reminders WHERE id = ?`,
+    )
+    .get(id) as ReminderRow | undefined
+  if (row === undefined) {
+    throw new Error('提醒写入后未能读取')
+  }
+  return mapReminder(row)
+}
+
+/** 软删除提醒（tombstone）；幂等 */
+export function deleteReminderRecord(input: unknown): { changed: boolean } {
+  const id = parseReminderId(input)
+  const now = Date.now()
+  const result = requireDb()
+    .prepare(
+      'UPDATE reminders SET deleted_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+    )
+    .run(now, now, id)
+  return { changed: result.changes > 0 }
+}
+
+/** 列出未删除提醒：按到期时间升序 */
+export function listReminders(): ReminderRecord[] {
+  const rows = requireDb()
+    .prepare(
+      `SELECT id, title, due_at, repeat_rule, notified_at, snoozed_until, source, created_at, deleted_at, updated_at
+       FROM reminders
+       WHERE deleted_at IS NULL
+       ORDER BY due_at ASC, id ASC`,
+    )
+    .all() as ReminderRow[]
+  return rows.map(mapReminder)
+}
+
+/** 条件标记已通知；只有原 notified_at 为 NULL 且未删除时 changed=true */
+export function markReminderNotifiedRecord(input: unknown): { changed: boolean } {
+  if (!isRecord(input)) {
+    throw new Error('提醒参数必须是对象')
+  }
+  const id = parseReminderId(input)
+  const notifiedAt = parseNotifiedAt(input)
+  const result = requireDb()
+    .prepare(
+      'UPDATE reminders SET notified_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL AND notified_at IS NULL',
+    )
+    .run(notifiedAt, notifiedAt, id)
+  return { changed: result.changes > 0 }
+}
+
+/** 推迟提醒：设置 snoozed_until 并清空 notified_at，使调度器重新参与选择 */
+export function snoozeReminderRecord(input: unknown): { changed: boolean } {
+  if (!isRecord(input)) {
+    throw new Error('提醒参数必须是对象')
+  }
+  const id = parseReminderId(input)
+  const snoozedUntil = parsePositiveTimestamp(input['snoozedUntil'], 'snoozedUntil')
+  const now = Date.now()
+  const result = requireDb()
+    .prepare(
+      `UPDATE reminders
+       SET snoozed_until = ?, notified_at = NULL, updated_at = ?
+       WHERE id = ? AND deleted_at IS NULL
+         AND (snoozed_until IS NOT ? OR notified_at IS NOT NULL)`,
+    )
+    .run(snoozedUntil, now, id, snoozedUntil)
   return { changed: result.changes > 0 }
 }
 
@@ -470,6 +793,22 @@ export function runDbOperation(action: DbAction, payload: unknown): IpcResult {
       }
       case 'reopen_task': {
         return { ok: true, data: reopenTaskRecord(payload) }
+      }
+      case 'add_reminder': {
+        const record = addReminderRecord(payload)
+        return { ok: true, data: record }
+      }
+      case 'delete_reminder': {
+        return { ok: true, data: deleteReminderRecord(payload) }
+      }
+      case 'list_reminders': {
+        return { ok: true, data: listReminders() }
+      }
+      case 'mark_reminder_notified': {
+        return { ok: true, data: markReminderNotifiedRecord(payload) }
+      }
+      case 'snooze_reminder': {
+        return { ok: true, data: snoozeReminderRecord(payload) }
       }
       default: {
         const exhaustive: never = action

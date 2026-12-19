@@ -323,6 +323,44 @@ export type DbAction =
   | 'delete_task'
   | 'complete_task'
   | 'reopen_task'
+  | 'add_reminder'
+  | 'delete_reminder'
+  | 'list_reminders'
+  | 'mark_reminder_notified'
+  | 'snooze_reminder'
+
+/** 落库来源：B 的输入来源 + AI 动作来源 */
+export type RecordSource = 'text' | 'voice' | 'lan' | 'clipboard' | 'plugin' | 'ai'
+export type TaskType = 'todo' | 'event'
+export type TaskPriority = 'low' | 'normal' | 'high'
+
+export interface TaskRecord {
+  id: number
+  title: string
+  startTime: string
+  status: 'pending' | 'completed'
+  createdAt: number
+  type: TaskType
+  dueAt: number | null
+  remindAt: number | null
+  priority: TaskPriority
+  source: RecordSource | null
+  updatedAt: number
+  deletedAt: number | null
+}
+
+export interface ReminderRecord {
+  id: string
+  title: string
+  dueAt: number
+  repeatRule: string | null
+  notifiedAt: number | null
+  snoozedUntil: number | null
+  source: RecordSource | null
+  createdAt: number
+  deletedAt: number | null
+  updatedAt: number
+}
 
 /** 数据库负载：形状由 action 决定，桥接层只做透传，不做业务解析 */
 export type DbPayload = unknown
