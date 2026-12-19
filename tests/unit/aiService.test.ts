@@ -98,15 +98,38 @@ describe('parseAIResponse：动作白名单', () => {
 })
 
 describe('空 text 兜底', () => {
-  it('text 为空且动作为 none 时得到非空、可播报的回复', () => {
-    const result = parseAIResponse('{"text":"","action":{"type":"none"}}')
-    expect(result.text.trim().length).toBeGreaterThan(0)
+  it('text 为空且无有效动作时使用当前角色的兜底句', () => {
+    const result = parseAIResponse('{"text":"","action":{"type":"none"}}', {
+      emptyReplyFallback: '嗯，小春在呢。',
+    })
+    expect(result.text).toBe('嗯，小春在呢。')
+    expect(result.action?.type).toBe('none')
+  })
+
+  it('切换角色（不同兜底句）后兜底文本随之变化', () => {
+    const first = parseAIResponse('{"text":"","action":{"type":"none"}}', {
+      emptyReplyFallback: '嗯，小春在呢。',
+    })
+    const second = parseAIResponse('{"text":"","action":{"type":"none"}}', {
+      emptyReplyFallback: '嗯，小夏在呢。',
+    })
+    expect(first.text).toBe('嗯，小春在呢。')
+    expect(second.text).toBe('嗯，小夏在呢。')
+    expect(first.text).not.toBe(second.text)
+  })
+
+  it('空白或未提供兜底句时回落通用短句，不再写死“收到，主人。”', () => {
+    const blank = parseAIResponse('{"text":"","action":{"type":"none"}}', {
+      emptyReplyFallback: '   ',
+    })
+    expect(blank.text).toBe('嗯，我在。')
+    expect(blank.text).not.toBe('收到，主人。')
   })
 
   it('整条输出为空时仍得到非空回复', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-    const result = parseAIResponse('')
-    expect(result.text.trim().length).toBeGreaterThan(0)
+    const result = parseAIResponse('', { emptyReplyFallback: '嗯，我在。' })
+    expect(result.text).toBe('嗯，我在。')
   })
 
   it('存在真实动作时允许 text 为空（例如只弹财务面板）', () => {

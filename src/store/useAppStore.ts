@@ -10,6 +10,11 @@ import {
   type WeatherCondition,
 } from '../../shared/ipc'
 import { clampMoney, formatMoney, roundMoney } from '../core/money'
+import {
+  buildDefaultEmptyReplyFallback,
+  normalizeEmptyReplyFallback,
+} from '../core/characterFallback'
+import { stashLegacyAiKey } from '../core/aiKeyMigration'
 
 /**
  * 全局状态中枢（Sprint 2.1）
@@ -25,11 +30,13 @@ import { clampMoney, formatMoney, roundMoney } from '../core/money'
 /** AI 服务配置：兼容任意 OpenAI 标准接口（DeepSeek / Kimi / 本地 Ollama 等） */
 export interface AiConfig {
   baseUrl: string
-  apiKey: string
   model: string
   prompt: string
   temperature: number
 }
+
+/** API Key 是否已在主进程安全存储中配置；运行态，不持久化 */
+export type AiKeyStatus = 'configured' | 'missing'
 
 /**
  * Live2D 配置。
@@ -267,10 +274,14 @@ export interface CharacterProfile {
   avatar: string
   systemPrompt: string
   voiceId: string
+  /** 空回复且无有效动作时的兜底句；留空/缺失时按角色名自动生成 */
+  emptyReplyFallback?: string
 }
 
 export interface AppState {
   ai: AiConfig
+  /** 由主进程 ai:get-key-status 同步的 Key 状态；不持久化 */
+  aiKeyStatus: AiKeyStatus
   model: Live2DConfig
   layout: LayoutConfig
   environment: EnvironmentConfig
@@ -311,6 +322,7 @@ export interface AppState {
   /** 财务图表刷新令牌：AI 触发时自增，面板已打开也会重新拉数 */
   expensePanelRefreshKey: number
   updateAi: (payload: Partial<AppState['ai']>) => void
+  setAiKeyStatus: (status: AiKeyStatus) => void
   updateModel: (payload: Partial<AppState['model']>) => void
   updateLayout: (payload: Partial<AppState['layout']>) => void
   updateEnvironment: (payload: Partial<AppState['environment']>) => void
@@ -375,8 +387,12 @@ export type PersistedAppState = Pick<
 
 export const PERSIST_KEY = 'ai-butler-storage'
 
-/** 存储结构版本号：v2 起 layout.particle 取代旧的 layout.particleEffect */
-const PERSIST_VERSION = 2
+/**
+ * 存储结构版本号：
+ * v2 起 layout.particle 取代旧的 layout.particleEffect；
+ * v3 起 ai.apiKey 移出 store（旧 Key 暂存后导入主进程 secureStore），角色补兜底句。
+ */
+const PERSIST_VERSION = 3
 
 /** 前端日志缓存上限：够覆盖一次崩溃前后的关键信息即可 */
 const MAX_CACHED_LOGS = 200
@@ -393,8 +409,6 @@ const DEFAULT_PROMPT =
 
 const DEFAULT_AI: AiConfig = {
   baseUrl: 'https://api.deepseek.com',
-  // 不硬编码任何 Key：必须由用户在设置面板填入
-  apiKey: '',
   model: 'deepseek-chat',
   prompt: DEFAULT_PROMPT,
   temperature: 0.7,
@@ -467,6 +481,7 @@ const DEFAULT_CHARACTER: CharacterProfile = {
   avatar: '',
   systemPrompt: DEFAULT_PROMPT,
   voiceId: '',
+  emptyReplyFallback: buildDefaultEmptyReplyFallback('AI 管家'),
 }
 
 const DEFAULT_PARTICLE: ParticleConfig = {
@@ -603,7 +618,6 @@ function mergeAi(persisted: unknown): AiConfig {
   }
   return {
     baseUrl: pickString(persisted['baseUrl'], DEFAULT_AI.baseUrl),
-    apiKey: pickString(persisted['apiKey'], DEFAULT_AI.apiKey),
     model: pickString(persisted['model'], DEFAULT_AI.model),
     prompt: pickString(persisted['prompt'], DEFAULT_AI.prompt),
     temperature: pickFiniteNumber(persisted['temperature'], DEFAULT_AI.temperature),
@@ -1057,12 +1071,19 @@ function mergeCharacterProfile(
     const value = persisted[key]
     return typeof value === 'string' ? value.trim().slice(0, max) : defaultValue
   }
+  const name = text('name', fallback.name, 40) || fallback.name
+  const rawFallback = persisted['emptyReplyFallback']
+  const emptyReplyFallback =
+    typeof rawFallback === 'string'
+      ? normalizeEmptyReplyFallback(rawFallback) ?? ''
+      : buildDefaultEmptyReplyFallback(name)
   return {
-    name: text('name', fallback.name, 40) || fallback.name,
+    name,
     modelPath: text('modelPath', fallback.modelPath, 2048),
     avatar: text('avatar', fallback.avatar, 2048),
     systemPrompt: text('systemPrompt', fallback.systemPrompt, 8_000),
     voiceId: text('voiceId', fallback.voiceId, 200),
+    emptyReplyFallback,
   }
 }
 
@@ -1139,27 +1160,68 @@ export function migratePersistedState(
   if (!isRecord(persistedState)) {
     return { ...INITIAL_STATE }
   }
-  if (version >= 2) {
+  if (version >= PERSIST_VERSION) {
     return persistedState as unknown as PersistedAppState
   }
 
-  const next: Record<string, unknown> = { ...persistedState }
-  const layout: Record<string, unknown> = isRecord(next['layout']) ? { ...next['layout'] } : {}
+  let next: Record<string, unknown> = { ...persistedState }
 
-  if (!isRecord(layout['particle'])) {
-    const legacyType = pickParticleType(layout['particleEffect'], DEFAULT_PARTICLE.type)
-    layout['particle'] = {
-      type: legacyType,
-      count: DEFAULT_PARTICLE.count,
-      speed: DEFAULT_PARTICLE.speed,
-      layer: DEFAULT_PARTICLE.layer,
-      isManualOverride: legacyType !== 'none',
+  // v1 → v2：把扁平的 layout.particleEffect 迁移进 layout.particle。
+  if (version < 2) {
+    const layout: Record<string, unknown> = isRecord(next['layout']) ? { ...next['layout'] } : {}
+    if (!isRecord(layout['particle'])) {
+      const legacyType = pickParticleType(layout['particleEffect'], DEFAULT_PARTICLE.type)
+      layout['particle'] = {
+        type: legacyType,
+        count: DEFAULT_PARTICLE.count,
+        speed: DEFAULT_PARTICLE.speed,
+        layer: DEFAULT_PARTICLE.layer,
+        isManualOverride: legacyType !== 'none',
+      }
+      delete layout['particleEffect']
     }
-    delete layout['particleEffect']
+    next['layout'] = layout
   }
 
-  next['layout'] = layout
+  // v2 → v3：旧 Key 移出 store 并暂存到独立 localStorage 键，角色补兜底句默认值。
+  if (version < 3) {
+    next = migrateV2StateToV3(next)
+  }
+
   return next as unknown as PersistedAppState
+}
+
+function migrateV2StateToV3(state: Record<string, unknown>): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...state }
+
+  if (isRecord(next['ai'])) {
+    const ai: Record<string, unknown> = { ...next['ai'] }
+    stashLegacyAiKey(ai['apiKey'])
+    delete ai['apiKey']
+    next['ai'] = ai
+  }
+
+  if (isRecord(next['characters'])) {
+    const characters: Record<string, unknown> = {}
+    for (const [id, value] of Object.entries(next['characters'])) {
+      if (!isRecord(value)) {
+        characters[id] = value
+        continue
+      }
+      const profile: Record<string, unknown> = { ...value }
+      const rawName = profile['name']
+      const name = typeof rawName === 'string' ? rawName.trim().slice(0, 40) : ''
+      const rawFallback = profile['emptyReplyFallback']
+      profile['emptyReplyFallback'] =
+        typeof rawFallback === 'string'
+          ? normalizeEmptyReplyFallback(rawFallback) ?? ''
+          : buildDefaultEmptyReplyFallback(name)
+      characters[id] = profile
+    }
+    next['characters'] = characters
+  }
+
+  return next
 }
 
 const persistOptions: PersistOptions<AppState, PersistedAppState> = {
@@ -1214,6 +1276,7 @@ export const useAppStore = create<AppState>()(
   persist(
     (set) => ({
       ...INITIAL_STATE,
+      aiKeyStatus: 'missing',
       voice: { ...DEFAULT_VOICE },
       logs: [],
       updateStatus: 'idle',
@@ -1231,6 +1294,7 @@ export const useAppStore = create<AppState>()(
               ? withActiveCharacterPatch(state, { systemPrompt: payload.prompt })
               : state.characters,
         })),
+      setAiKeyStatus: (status) => set({ aiKeyStatus: status }),
       updateModel: (payload) =>
         set((state) => ({
           model: { ...state.model, ...payload },
@@ -1262,6 +1326,7 @@ export const useAppStore = create<AppState>()(
           // 非持久化字段也一并回到干净的初始值：
           // 它们描述的是「此刻的运行时」，恢复默认后不应该残留上一次的语音/更新状态。
           voice: { ...DEFAULT_VOICE },
+          aiKeyStatus: 'missing',
           logs: [],
           updateStatus: 'idle',
           updateVersion: null,
@@ -1423,7 +1488,16 @@ export const useAppStore = create<AppState>()(
           if (id.length === 0 || state.characters[id] !== undefined) {
             return state
           }
-          return { characters: { ...state.characters, [id]: profile } }
+          const emptyReplyFallback =
+            profile.emptyReplyFallback === undefined
+              ? buildDefaultEmptyReplyFallback(profile.name)
+              : normalizeEmptyReplyFallback(profile.emptyReplyFallback) ?? ''
+          return {
+            characters: {
+              ...state.characters,
+              [id]: { ...profile, emptyReplyFallback },
+            },
+          }
         }),
       updateCharacter: (id, patch) =>
         set((state) => {
@@ -1431,7 +1505,12 @@ export const useAppStore = create<AppState>()(
           if (current === undefined) {
             return state
           }
-          const nextProfile: CharacterProfile = { ...current, ...patch }
+          const nextPatch: Partial<CharacterProfile> = { ...patch }
+          if ('emptyReplyFallback' in patch) {
+            nextPatch.emptyReplyFallback =
+              normalizeEmptyReplyFallback(patch.emptyReplyFallback) ?? ''
+          }
+          const nextProfile: CharacterProfile = { ...current, ...nextPatch }
           const characters = { ...state.characters, [id]: nextProfile }
           if (id !== state.currentCharacterId) {
             return { characters }

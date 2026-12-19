@@ -7,6 +7,7 @@ import { setPreferredVoice, ttsService } from '@/core/ttsService'
 import { applyUpdateEvent } from '@/core/updateStatus'
 import { useProactiveHeartbeat } from '@/core/useProactiveHeartbeat'
 import { stopAllLipSync } from '@/core/voiceService'
+import { importLegacyAiKeyIfAny, refreshAiKeyStatus } from '@/core/aiKeyService'
 import { useWeather } from '@/hooks/useWeather'
 import { useAppStore } from '@/store/useAppStore'
 import type { BackgroundType } from '@/store/useAppStore'
@@ -127,7 +128,7 @@ export function useSystemIntegration(
     }
   }, [backgroundType, backgroundImage, sleeping])
 
-  // 启动自检：没填 API Key 直接提示
+  // 启动自检：先尝试导入旧版暂存 Key，再读取主进程 Key 状态
   const bootCheckedRef = useRef(false)
   useEffect(() => {
     if (bootCheckedRef.current) {
@@ -135,10 +136,19 @@ export function useSystemIntegration(
     }
     bootCheckedRef.current = true
 
-    const { ai } = useAppStore.getState()
-    if (ai.apiKey.trim().length === 0) {
-      addSystemMessage('请先在代码或设置中填入 API Key（设置面板将在 Sprint 5.3 接入）')
-    }
+    void (async () => {
+      const legacyOutcome = await importLegacyAiKeyIfAny()
+      await refreshAiKeyStatus()
+      if (legacyOutcome === 'failed') {
+        addSystemMessage(
+          '⚠️ 检测到旧版 API Key，但导入主进程安全存储失败；Key 已暂存在本机，可在「设置 → AI 引擎」重试导入，或重启应用后自动重试。',
+        )
+        return
+      }
+      if (useAppStore.getState().aiKeyStatus !== 'configured') {
+        addSystemMessage('请先在「设置 → AI 引擎」中配置 API Key；请求将由主进程安全存储读取并发起。')
+      }
+    })()
   }, [addSystemMessage])
 
   // 休眠/唤醒：先停音频，再改状态；休眠时释放麦克风

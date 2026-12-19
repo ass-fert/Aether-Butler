@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { HeartbeatTrigger } from '../../shared/ipc'
 import { parseAIResponse, streamChat } from '@/core/aiService'
+import { resolveEmptyReplyFallback } from '@/core/characterFallback'
 import { useAppStore } from '@/store/useAppStore'
 
 /**
@@ -81,7 +82,7 @@ export function useProactiveHeartbeat(options: ProactiveHeartbeatOptions): void 
         console.info('[heartbeat] 正在生成/播报中，忽略本次主动问候')
         return
       }
-      if (state.ai.apiKey.trim().length === 0) {
+      if (state.aiKeyStatus !== 'configured') {
         console.info('[heartbeat] 尚未配置 API Key，跳过主动问候')
         return
       }
@@ -109,7 +110,10 @@ export function useProactiveHeartbeat(options: ProactiveHeartbeatOptions): void 
             { extraSystemLines: [buildHeartbeatPrompt(trigger)] },
           )
 
-          const parsed = parseAIResponse(raw)
+          const activeCharacter = state.characters[state.currentCharacterId]
+          const parsed = parseAIResponse(raw, {
+            emptyReplyFallback: resolveEmptyReplyFallback(activeCharacter),
+          })
           const text = toLimitedText(parsed.text)
           if (text.length === 0) {
             console.warn('[heartbeat] AI 返回了空问候，已忽略')

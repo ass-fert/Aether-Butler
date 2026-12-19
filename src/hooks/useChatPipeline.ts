@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Message } from '@/components/ChatArea'
 import { dispatchAction } from '@/core/actionRouter'
+import { resolveEmptyReplyFallback } from '@/core/characterFallback'
 import {
   isAbortError,
   parseAIResponse,
@@ -366,7 +367,11 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
           },
         )
 
-        const parsed = parseAIResponse(rawJson)
+        const state = useAppStore.getState()
+        const activeCharacter = state.characters[state.currentCharacterId]
+        const parsed = parseAIResponse(rawJson, {
+          emptyReplyFallback: resolveEmptyReplyFallback(activeCharacter),
+        })
 
         if (requestSeqRef.current !== requestId) {
           await dispatchAction(parsed, addSystemMessage)
@@ -382,7 +387,6 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
           ),
         )
 
-        console.info('[AI] 解析结果', parsed)
         finalizeTts(finalContent)
 
         void window.electronAPI.broadcastLan({

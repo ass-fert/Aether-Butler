@@ -1,47 +1,30 @@
 import { buildWeatherPromptLine } from '@/core/weatherState'
 import { buildMediaPromptLine } from '@/core/mediaState'
 import { useAppStore } from '@/store/useAppStore'
+import { buildAiError } from '../../shared/aiProtocol'
+import type {
+  AiChatMessage,
+  AiError,
+  AiErrorCode,
+  AiStreamChunkPayload,
+} from '../../shared/ipc'
+import { GENERIC_EMPTY_REPLY_FALLBACK, normalizeEmptyReplyFallback } from './characterFallback'
 
 /**
- * AI 大脑（Sprint 4.1）：基于原生 fetch 的 OpenAI 兼容流式请求。
+ * AI 大脑（Batch A 起网络层在主进程）。
  *
- * 为什么不用 axios：axios 在浏览器端是 XHR，拿不到 `response.body.getReader()`，
- * 做不了真正的逐 token 流式；只能用 `onDownloadProgress` 拿累计文本，延迟差一大截。
+ * 分工：
+ * - 主进程 aiClient：鉴权、baseUrl 归一化、fetch、SSE 行缓冲、UTF-8、超时、错误分类；
+ * - 渲染层（本文件）：拼装 System Prompt、按 requestId 累积 delta、实时提取 text、
+ *   JSON 容错与空回复兜底。
  *
- * 为什么本文件不做 JSON 解析：按分层，4.1 只负责「把 SSE 拼成完整字符串」，
- * 4.2 做正则提取 text 字段，4.3 做兜底 JSON.parse。这样每层都能单独测。
+ * 这样 API Key 永远不会进入渲染进程（localStorage / DevTools / 前端日志）。
  */
 
-/** 传给模型的对话消息。role 用 string 而不是联合类型：OpenAI 兼容服务商对 role 的取值并不完全统一 */
-export interface ChatMessage {
-  role: string
-  content: string
-}
+/** 传给模型的对话消息。role 用 string：OpenAI 兼容服务商对 role 的取值并不完全统一 */
+export type ChatMessage = AiChatMessage
 
-/** 请求体结构，显式声明以便复用与检查 */
-interface ChatCompletionRequest {
-  model: string
-  messages: ChatMessage[]
-  stream: true
-  response_format: { type: 'json_object' }
-  temperature: number
-}
-
-/** 单行 SSE 的解析结果 */
-interface ParsedSseLine {
-  /** 收到 [DONE] 标记 */
-  done: boolean
-  /** 本行携带的增量文本；没有则为 null */
-  content: string | null
-}
-
-/**
- * AI 允许下发的动作类型（Sprint 4.3）。
- *
- * 这是一个封闭枚举：AI 不允许自定义新类型（规范 7.3）。
- * 解析时任何不在名单里的 type 都会被强制降级为 'none' 并打警告，
- * 而不是放行到 actionRouter 里再炸。
- */
+/** AI 允许下发的动作类型（封闭枚举） */
 export type AIActionType =
   | 'control_mqtt'
   | 'send_email'
@@ -57,7 +40,7 @@ export interface AIAction {
   payload?: Record<string, unknown>
 }
 
-/** 一次 AI 回复的最终结构（Sprint 4.3 起，UI 与 actionRouter 都消费这个类型） */
+/** 一次 AI 回复的最终结构（UI 与 actionRouter 都消费这个类型） */
 export interface AIResponse {
   text: string
   motion?: string
@@ -65,16 +48,16 @@ export interface AIResponse {
   action?: AIAction
 }
 
-/**
- * 极短输入（「行」「在吗」「嗯」）的终极兜底。
- *
- * 模型在 response_format=json_object 下偶尔会返回
- * `{"text":"","action":{"type":"none"}}`，甚至整条流没有任何 delta。
- * 聊天框不能因此显示空白气泡或红色错误，所以服务层统一注入一句可播报的回复。
- */
-const EMPTY_REPLY_FALLBACK = '收到，主人。'
+/** parseAIResponse 的可选兜底配置：当前角色没有可用兜底句时回落通用短句 */
+export interface ParseAIResponseOptions {
+  emptyReplyFallback?: string | null
+}
 
-function ensureNonEmptyResponse(response: AIResponse): AIResponse {
+function resolveFallbackText(value: string | null | undefined): string {
+  return normalizeEmptyReplyFallback(value) ?? GENERIC_EMPTY_REPLY_FALLBACK
+}
+
+function ensureNonEmptyResponse(response: AIResponse, fallbackText: string): AIResponse {
   if (response.text.trim().length > 0) {
     return response
   }
@@ -85,12 +68,31 @@ function ensureNonEmptyResponse(response: AIResponse): AIResponse {
   }
   return {
     ...response,
-    text: EMPTY_REPLY_FALLBACK,
+    text: fallbackText,
     action: response.action ?? { type: 'none' },
   }
 }
 
-/** streamChat 的附加 System 上下文（Sprint 8.3：本地记忆 + 主动问候指令） */
+/** 主进程返回的分类错误（渲染层可据此渲染错误卡片） */
+export class AiRequestError extends Error {
+  readonly code: AiErrorCode
+  readonly status?: number
+
+  constructor(error: AiError) {
+    super(error.message)
+    this.name = 'AiRequestError'
+    this.code = error.code
+    if (error.status !== undefined) {
+      this.status = error.status
+    }
+  }
+}
+
+export function isAiRequestError(error: unknown): error is AiRequestError {
+  return error instanceof AiRequestError
+}
+
+/** streamChat 的附加 System 上下文（本地记忆 + 主动问候指令等） */
 export interface StreamChatOptions {
   /** 本地 RAG 检索出的相关记忆，已由 memoryService 格式化成一段文本 */
   memoryContext?: string | null
@@ -101,12 +103,8 @@ export interface StreamChatOptions {
 /**
  * 强制 JSON 输出的协议说明。
  *
- * 这段不是可选装饰：OpenAI 的 `response_format: { type: 'json_object' }` 要求
- * prompt 中必须出现 "json" 字样，否则直接 400；DeepSeek 沿用同一约束。
- * 所以协议文本里必须真的写到 json 这个词（而不是仅靠中文「JSON 格式」四个字赌运气）。
- *
- * 单独作为第二条 system 消息插入，而不是拼进用户的人设 prompt —— 人设是用户可改的，
- * 协议不是。混在一起的话，用户把 prompt 改得面目全非就会连锁破坏协议。
+ * OpenAI 的 response_format=json_object 要求 prompt 中出现 "json" 字样，否则 400；
+ * 单独作为 system 消息插入，避免用户改人设时破坏协议。
  */
 const JSON_PROTOCOL = [
   '你必须只输出一个合法的 json 对象，禁止输出 Markdown 代码块、禁止 ```json 包裹、禁止任何解释性文字。',
@@ -122,10 +120,6 @@ const JSON_PROTOCOL = [
   '当主人想往已有攒钱目标存钱时，action.type 必须为 deposit_saving，payload.titleKeyword 为目标标题关键词，payload.amount 为数字金额。',
   '财务相关动作也要用温柔、简短的中文 text 说明你做了什么；如果支出会明显影响预算或攒钱目标，应在 text 中温柔提醒。',
 ].join('\n')
-
-function toMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
 
 /** 判断是否是「主动取消」：Barge-in / 关闭语音时不应把它当成红色错误 */
 export function isAbortError(error: unknown): boolean {
@@ -145,87 +139,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/**
- * 归一化用户填的 baseUrl。
- * 我们自己会拼 `/v1/chat/completions`，所以用户若填了 `https://api.deepseek.com/v1`
- * 就会变成 `/v1/v1/chat/completions`（404）。这里把结尾的 /v1 和多余的斜杠都吃掉。
- */
-function normalizeBaseUrl(raw: string): string {
-  let base = raw.trim().replace(/\/+$/, '')
-  if (base.toLowerCase().endsWith('/v1')) {
-    base = base.slice(0, -3).replace(/\/+$/, '')
-  }
-  return base
-}
-
-/** 从一条 SSE 行里提取增量文本；不认识的字段一律返回 null，绝不抛错 */
-function extractDeltaContent(payload: unknown): string | null {
-  if (!isRecord(payload) || !('choices' in payload)) {
-    return null
-  }
-  const { choices } = payload
-  if (!Array.isArray(choices) || choices.length === 0) {
-    return null
-  }
-
-  const firstChoice: unknown = choices[0]
-  if (!isRecord(firstChoice) || !('delta' in firstChoice)) {
-    return null
-  }
-  const { delta } = firstChoice
-  if (!isRecord(delta) || !('content' in delta)) {
-    return null
-  }
-  const { content } = delta
-  return typeof content === 'string' ? content : null
-}
-
-/** 解析单行；非 data 行、心跳、空行都安静跳过 */
-function parseSseLine(rawLine: string): ParsedSseLine {
-  const line = rawLine.trim()
-  if (line.length === 0 || line.startsWith(':')) {
-    return { done: false, content: null }
-  }
-  if (!line.startsWith('data:')) {
-    return { done: false, content: null }
-  }
-
-  // 有些服务端发的是 `data:{...}`（冒号后没有空格），所以不能用 slice(6)
-  const payload = line.slice('data:'.length).trim()
-  if (payload === '[DONE]') {
-    return { done: true, content: null }
-  }
-  if (payload.length === 0) {
-    return { done: false, content: null }
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(payload)
-    return { done: false, content: extractDeltaContent(parsed) }
-  } catch (error: unknown) {
-    // 单行坏掉不该毁掉整条流：部分服务商会插入 ping / 注释行
-    console.warn('[aiService] 跳过无法解析的 SSE 行:', toMessage(error))
-    return { done: false, content: null }
-  }
-}
-
-/** 读错误响应体；读不到就返回占位说明，不影响主错误信息 */
-async function readErrorBody(response: Response): Promise<string> {
-  try {
-    const text = await response.text()
-    return text.slice(0, 500)
-  } catch (error: unknown) {
-    return `(无法读取错误响应体：${toMessage(error)})`
-  }
-}
-
-/**
- * 定位 `"text"` 键之后字符串值的起始位置。
- *
- * 这是一个**只用来找起点**的极简正则：两个 `\s*` 都是「量词后接固定字符」，
- * 没有嵌套量词，也没有 `.*`，因此匹配过程是线性的，不存在灾难性回溯。
- * 真正的取值由下面手写的扫描器完成 —— 原因见 decodeJsonStringBody。
- */
+/** 从一条 SSE 的 JSON 负载里实时取出 text 的起始位置；真正的解析由下方扫描器完成 */
 const TEXT_VALUE_START_PATTERN = /"text"\s*:\s*"/
 
 const ESCAPE_MAP: Record<string, string> = {
@@ -242,28 +156,16 @@ const ESCAPE_MAP: Record<string, string> = {
 const HEX_4_PATTERN = /^[0-9a-fA-F]{4}$/
 
 /**
- * 从 start 开始解出 JSON 字符串的内容，**允许字符串尚未闭合**。
- *
- * 为什么不用正则 `/"text"\s*:\s*"((?:[^"\\]|\\.)*)/`：
- * 这个写法看起来对，但在遇到「反斜杠本身被转义」的情况会出错 ——
- * 文本 `a\` 在 JSON 里写作 `"a\\"`，其中 `\\` 是两个字符的转义序列，
- * 后面那个 `"` 才是真正的结束符。而 `[^"\\]|\\.` 会正确匹配 `\\`，
- * 但如果正则写成常见的 `[^"]*`，就会在 `\\` 之后误把 `"` 当结束符。
- * 更麻烦的是，一旦你想用正则区分「`\"`」和「`\\"`」，
- * 就得依赖不定长后顾（lookbehind），而 V8 的后顾不支持变长，直接抛错。
- *
- * 手写扫描器没有这些问题：单次遍历、每个字符只判断一次、零回溯，
- * 而且能在「流断在转义序列中间」时优雅地停下（返回已解析部分）。
+ * 从 start 开始解出 JSON 字符串的内容，允许字符串尚未闭合。
+ * 单次遍历、零回溯，并能在「流断在转义序列中间」时优雅停下。
  */
 function decodeJsonStringBody(source: string, start: number): string {
-  // 用数组收集再 join，避免 `out += ch` 在长文本上产生 O(n²) 的字符串拼接
   const parts: string[] = []
   let index = start
 
   while (index < source.length) {
     const char = source[index]
 
-    // 未转义的引号 = 字符串正常结束
     if (char === '"') {
       return parts.join('')
     }
@@ -274,7 +176,6 @@ function decodeJsonStringBody(source: string, start: number): string {
       continue
     }
 
-    // 以下处理转义序列。流可能正好断在反斜杠处，此时直接返回已解析部分
     if (index + 1 >= source.length) {
       return parts.join('')
     }
@@ -283,8 +184,6 @@ function decodeJsonStringBody(source: string, start: number): string {
 
     if (escaped === 'u') {
       const hex = source.slice(index + 2, index + 6)
-      // 断在 \u 中间（不足 4 位或还没收全合法的十六进制）就先返回，
-      // 等下一个 chunk 到齐后再整体重算一次
       if (!HEX_4_PATTERN.test(hex)) {
         return parts.join('')
       }
@@ -300,24 +199,17 @@ function decodeJsonStringBody(source: string, start: number): string {
       continue
     }
 
-    // 非法转义（例如模型输出了 `\'`）：宽松处理，保留被转义的字符本身，
-    // 绝不因为一个不合规的转义就把整段文本吞掉
+    // 非法转义宽松处理：保留被转义的字符本身
     parts.push(escaped)
     index += 2
   }
 
-  // 走到这里说明字符串尚未闭合，返回目前已解出的内容
   return parts.join('')
 }
 
 /**
- * 从「可能还没闭合」的 JSON 里实时取出 `text` 字段的值（Sprint 4.2）。
- *
- * 流式场景下 `{"text": "主人，今天` 这种半截 JSON 是常态，
- * 所以不能等 JSON 合法再 JSON.parse —— 必须边收边取。
- *
- * @param partialJson 截至目前累计的原始文本
- * @returns text 字段当前的值；还没有该字段时返回空字符串
+ * 从「可能还没闭合」的 JSON 里实时取出 text 字段的值。
+ * 流式场景下 {"text":"主人，今天 这种半截 JSON 是常态。
  */
 export function extractTextFromPartialJson(partialJson: string): string {
   if (partialJson.length === 0) {
@@ -346,21 +238,14 @@ function isActionType(value: unknown): value is AIActionType {
   return typeof value === 'string' && ACTION_TYPES.some((candidate) => candidate === value)
 }
 
-/**
- * 剥掉 Markdown 代码围栏。
- * 规范 6.3 明确要求用 `replace(/```json/g, '').replace(/```/g, '')` 这一套，
- * 这里加了 `i` 标志，因为模型经常输出大写的 ```` ```JSON ````。
- */
+/** 剥掉 Markdown 代码围栏 */
 function stripCodeFence(raw: string): string {
   return raw.replace(/```json/gi, '').replace(/```/g, '').trim()
 }
 
 /**
  * 从任意文本中提取第一个「括号配平」的 JSON 对象。
- *
- * 用于模型在 JSON 前后夹带寒暄的情况（"好的，这是结果：{...} 希望有帮助"）。
- * 关键是必须识别字符串状态：`{"text":"他说：}"}` 里那个 `}` 属于字符串，
- * 不参与配平，否则会提前截断。
+ * 识别字符串状态，避免把 {"text":"他说：}"} 里的 } 当结构符号。
  */
 function extractBalancedObject(raw: string): string | null {
   const start = raw.indexOf('{')
@@ -409,7 +294,7 @@ function extractBalancedObject(raw: string): string | null {
   return null
 }
 
-/** 去掉对象/数组结尾多余的逗号 —— AI 最常见的非法 JSON 写法 */
+/** 去掉对象/数组结尾多余的逗号 */
 function stripTrailingCommas(text: string): string {
   return text.replace(/,\s*([}\]])/g, '$1')
 }
@@ -421,7 +306,6 @@ function tryJsonParse(text: string): JsonParseAttempt {
     const value: unknown = JSON.parse(text)
     return { ok: true, value }
   } catch {
-    // 解析失败是这里的正常分支，不打印 —— 调用方会用下一个候选继续试
     return { ok: false }
   }
 }
@@ -434,7 +318,7 @@ function normalizeAction(value: unknown): AIAction {
 
   const rawType = value['type']
   if (rawType !== undefined && !isActionType(rawType)) {
-    console.warn('[aiService] AI 返回了未授权的 action.type，已降级为 none:', rawType)
+    console.warn('[aiService] AI 返回了未授权的 action.type，已降级为 none')
   }
   const type: AIActionType = isActionType(rawType) ? rawType : 'none'
 
@@ -444,8 +328,7 @@ function normalizeAction(value: unknown): AIAction {
 
 /**
  * 把 JSON.parse 出来的任意值收敛成 AIResponse。
- * 每个字段单独校验类型：模型偶尔会把 motion 写成数组、把 payload 写成字符串，
- * 直接信它会让下游 (model.motion(name)) 拿到奇怪的东西。
+ * 每个字段单独校验类型，避免模型返回奇怪类型污染下游。
  */
 function normalizeAIResponse(value: unknown, fallbackText: string): AIResponse {
   if (!isRecord(value)) {
@@ -464,7 +347,6 @@ function normalizeAIResponse(value: unknown, fallbackText: string): AIResponse {
 
   const action = normalizeAction(value['action'])
 
-  // 逐个可选字段赋值，而不是塞 undefined —— 保持对象形状干净
   const result: AIResponse = { text, action }
   if (motion !== undefined) {
     result.motion = motion
@@ -472,25 +354,19 @@ function normalizeAIResponse(value: unknown, fallbackText: string): AIResponse {
   if (expression !== undefined) {
     result.expression = expression
   }
-  return ensureNonEmptyResponse(result)
+  return ensureNonEmptyResponse(result, fallbackText)
 }
 
 /**
- * 严苛解析 AI 回复（Sprint 4.3）。
+ * 严苛解析 AI 回复：原样 / 去围栏 / 括号配平 / 去尾逗号依次尝试；
+ * 全部失败时降级为纯文本模式，保证用户至少能看到 AI 说的话。
  *
- * 尝试顺序（前一个失败才试下一个）：
- *   1. 原样 trim 后再 parse
- *   2. 剥掉 ```json 围栏
- *   3. 从围栏结果里截出第一个括号配平的对象（应对前后寒暄）
- *   4. 再把结尾多余逗号去掉后 parse
- *
- * 全部失败时**不抛错**，而是降级为「纯文本模式」：
- * 复用 extractTextFromPartialJson 从坏 JSON 里硬抠 text 字段，
- * 保证用户至少能看到 AI 说的话，而不是一个报错弹窗。
- *
- * @param raw streamChat 返回的原始字符串
+ * 空 text 且无有效 action 时使用 options.emptyReplyFallback，
+ * 未提供或为空白时回落通用短句；不再写死“收到，主人。”。
  */
-export function parseAIResponse(raw: string): AIResponse {
+export function parseAIResponse(raw: string, options: ParseAIResponseOptions = {}): AIResponse {
+  const fallbackText = resolveFallbackText(options.emptyReplyFallback)
+
   // 去掉 BOM：Windows 剪贴板/文件管道偶尔会带
   const withoutBom = raw.replace(/^\uFEFF/, '')
   const cleaned = stripCodeFence(withoutBom)
@@ -516,24 +392,34 @@ export function parseAIResponse(raw: string): AIResponse {
   for (const candidate of candidates) {
     const attempt = tryJsonParse(candidate)
     if (attempt.ok) {
-      return normalizeAIResponse(attempt.value, extractTextFromPartialJson(cleaned))
+      return normalizeAIResponse(attempt.value, fallbackText)
     }
   }
 
   console.warn('[aiService] JSON 解析失败，已降级为纯文本模式')
-  return ensureNonEmptyResponse({
-    text: extractTextFromPartialJson(cleaned),
-    action: { type: 'none' },
-  })
+  return ensureNonEmptyResponse(
+    {
+      text: extractTextFromPartialJson(cleaned),
+      action: { type: 'none' },
+    },
+    fallbackText,
+  )
+}
+
+function createRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 }
 
 /**
- * 发起流式对话。
+ * 发起流式对话（网络由主进程完成）。
  *
  * @param messages 对话历史（不含 system，本函数会自动插入人设与 JSON 协议）
- * @param onChunk 文本变化时回调，参数是从 JSON 里实时抠出的 text 全文（不是原始 JSON）
- * @param signal Barge-in / 切换请求时用于中断 fetch 流
- * @returns 完整拼接后的原始字符串（4.3 再做兜底 JSON.parse）
+ * @param onChunk 文本变化时回调，参数是从 JSON 里实时抠出的 text 全文
+ * @param signal Barge-in / 切换请求时用于中断；会桥接为主进程 ai:abort
+ * @returns 主进程推送的模型原始 JSON 文本（完整拼接）；空流时为空字符串
  */
 export async function streamChat(
   messages: ChatMessage[],
@@ -543,19 +429,19 @@ export async function streamChat(
 ): Promise<string> {
   const { ai } = useAppStore.getState()
 
-  if (ai.apiKey.trim().length === 0) {
-    throw new Error('[aiService] 还没有配置 API Key，请先在设置面板里填写')
-  }
-  if (ai.baseUrl.trim().length === 0) {
-    throw new Error('[aiService] 还没有配置 API 地址')
+  const api = typeof window === 'undefined' ? undefined : window.electronAPI?.ai
+  if (api === undefined) {
+    throw new AiRequestError(
+      buildAiError('unknown', { message: '无法与主进程通信，请重试。' }),
+    )
   }
 
-  const url = `${normalizeBaseUrl(ai.baseUrl)}/v1/chat/completions`
+  if (signal?.aborted) {
+    throw createAbortError()
+  }
 
   /**
-   * 天气作为独立的一条 system 消息注入（Sprint 10）。
-   * 不拼进用户人设：人设是长期设定，天气是易变事实，混在一起会让用户改人设时
-   * 不小心把天气描述也固化下来；数据过旧或走兜底时 buildWeatherPromptLine 返回 null。
+   * 天气作为独立的一条 system 消息注入；数据过旧或走兜底时返回 null。
    */
   const weatherLine = buildWeatherPromptLine()
   const systemMessages: ChatMessage[] = [{ role: 'system', content: ai.prompt }]
@@ -580,56 +466,25 @@ export async function streamChat(
   }
   systemMessages.push({ role: 'system', content: JSON_PROTOCOL })
 
-  const body: ChatCompletionRequest = {
+  const requestId = createRequestId()
+  const payload = {
+    requestId,
+    baseUrl: ai.baseUrl,
     model: ai.model,
-    messages: [...systemMessages, ...messages],
-    stream: true,
-    response_format: { type: 'json_object' },
     temperature: ai.temperature,
+    messages: [...systemMessages, ...messages],
   }
 
-  let response: Response
-  try {
-    response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${ai.apiKey}`,
-      },
-      body: JSON.stringify(body),
-      signal,
-    })
-  } catch (error: unknown) {
-    // fetch 只在网络层失败时抛错（DNS、断网、CORS、证书）；主动 abort 保持 AbortError
-    if (signal?.aborted || isAbortError(error)) {
-      throw createAbortError()
-    }
-    throw new Error(`[aiService] 网络开小差了：${toMessage(error)}`)
-  }
-
-  if (!response.ok) {
-    const detail = await readErrorBody(response)
-    throw new Error(`[aiService] 接口返回 ${response.status}：${detail}`)
-  }
-
-  if (response.body === null) {
-    throw new Error('[aiService] 响应没有可读的流，无法进行流式解析')
-  }
-
-  const reader = response.body.getReader()
-  // stream: true 是关键：中文一个字符占 3 字节，很可能被切在两次 read 之间，
-  // 不加这个参数会解出 U+FFFD 乱码方块
-  const decoder = new TextDecoder('utf-8')
-  let buffer = ''
   let fullText = ''
-  let streamDone = false
-
-  // 4.2：onChunk 收到的不再是原始 JSON，而是从 JSON 里实时抠出来的 text。
-  // 只有文本真的变化时才回调 —— 流里还会经过 motion / expression / action 等字段，
-  // 那些片段不改变 text，若每个 SSE 帧都回调一次，React 会白重渲染几十次。
   let lastEmittedText = ''
-  const emitExtractedText = (raw: string): void => {
-    const extracted = extractTextFromPartialJson(raw)
+
+  const handleChunk = (chunk: AiStreamChunkPayload): void => {
+    if (chunk.requestId !== requestId) {
+      return
+    }
+    fullText += chunk.chunk
+
+    const extracted = extractTextFromPartialJson(fullText)
     if (extracted === lastEmittedText) {
       return
     }
@@ -637,83 +492,58 @@ export async function streamChat(
     try {
       onChunk(extracted)
     } catch (callbackError: unknown) {
-      // UI 回调抛错不能中断网络流，否则用户会看到半截回答
-      console.error('[aiService] onChunk 回调抛错:', toMessage(callbackError))
+      // UI 回调抛错不能中断网络流；不记录可能包含对话内容的 message
+      console.error(
+        '[aiService] onChunk 回调抛错:',
+        callbackError instanceof Error ? callbackError.name : 'unknown',
+      )
     }
+  }
+
+  const unsubscribe = api.onStreamChunk(handleChunk)
+  const abortHandler = (): void => {
+    void api.abort(requestId).catch(() => false)
+  }
+  if (signal !== undefined) {
+    if (signal.aborted) {
+      unsubscribe()
+      throw createAbortError()
+    }
+    signal.addEventListener('abort', abortHandler, { once: true })
   }
 
   try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) {
-        break
+    const result = await api.chat(payload)
+
+    if (!result.ok) {
+      if (result.error.code === 'aborted' || signal?.aborted) {
+        throw createAbortError()
       }
-
-      buffer += decoder.decode(value, { stream: true })
-
-      // 只处理「完整」的行：一行的 JSON 可能被拆在两个 chunk 里，
-      // 必须把剩余残片留在 buffer 里等下一次拼接，否则 JSON.parse 必炸
-      let newlineIndex = buffer.indexOf('\n')
-      while (newlineIndex !== -1) {
-        const rawLine = buffer.slice(0, newlineIndex)
-        buffer = buffer.slice(newlineIndex + 1)
-
-        const parsedLine = parseSseLine(rawLine)
-        if (parsedLine.done) {
-          streamDone = true
-          break
-        }
-        if (parsedLine.content !== null) {
-          fullText += parsedLine.content
-          emitExtractedText(fullText)
-        }
-
-        newlineIndex = buffer.indexOf('\n')
-      }
-
-      if (streamDone) {
-        break
-      }
+      throw new AiRequestError(result.error)
     }
-
-    // 冲刷解码器里残留的多字节字符
-    buffer += decoder.decode()
-
-    // 流结束时最后一行可能没有换行符
-    if (!streamDone && buffer.trim().length > 0) {
-      const tail = parseSseLine(buffer)
-      if (tail.content !== null) {
-        fullText += tail.content
-        emitExtractedText(fullText)
-      }
-    }
-  } catch (error: unknown) {
-    if (signal?.aborted || isAbortError(error)) {
-      throw createAbortError()
-    }
-    throw new Error(`[aiService] 读取流式响应失败：${toMessage(error)}`)
-  } finally {
-    // 提前 break（收到 [DONE]）时连接还挂着，cancel 让底层 socket 立刻释放
-    try {
-      await reader.cancel()
-    } catch (error: unknown) {
-      // 流已正常结束或已被中断，cancel 报错没有意义
-      console.warn('[aiService] reader.cancel 忽略:', toMessage(error))
-    }
-  }
-
-  if (fullText.trim().length === 0) {
     if (signal?.aborted) {
       throw createAbortError()
     }
-    // 某些服务商对极短输入会返回 200 + 空 SSE，没有 delta 也没有 [DONE]。
-    // 不再抛错：返回一个合法 JSON 兜底，让 parseAIResponse / TTS / 记忆链路继续走完。
-    console.warn('[aiService] AI 返回空内容，已使用默认兜底回复')
-    return JSON.stringify({
-      text: EMPTY_REPLY_FALLBACK,
-      action: { type: 'none' },
-    })
+    return fullText
+  } catch (error: unknown) {
+    if (isAbortError(error) || error instanceof AiRequestError) {
+      throw error
+    }
+    if (signal?.aborted) {
+      throw createAbortError()
+    }
+    // 例如 IPC 通道异常；不把底层错误/堆栈泄露给界面
+    console.error(
+      '[aiService] 流式请求异常:',
+      error instanceof Error ? error.name : 'unknown',
+    )
+    throw new AiRequestError(
+      buildAiError('unknown', { message: '无法与主进程通信，请重试。' }),
+    )
+  } finally {
+    if (signal !== undefined) {
+      signal.removeEventListener('abort', abortHandler)
+    }
+    unsubscribe()
   }
-
-  return fullText
 }
