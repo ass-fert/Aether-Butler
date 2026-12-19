@@ -255,6 +255,56 @@ Batch F adds the today panel, the global quick-input bar, tray/close-to-tray/sta
 - **Quick-input form** is a main-window overlay (not a separate BrowserWindow) so receipts and undo stay in the existing chat pipeline. If the text does not match a local command it replaces the main chat draft and focuses the input; it is never sent to the LLM automatically.
 - **Tray icon**: small `16×16` and `32×32` Sparkles-style PNGs live at `public/assets/tray.png` and `public/assets/tray@2x.png`. If the assets are missing, desktop integration falls back to the executable's current icon and logs a warning.
 
+## 🧭 Batch G: 对话区体验与非聊天提示 · Known limitations
+
+Batch G smooths the existing conversation surface without changing the DB schema,
+`PERSIST_VERSION`, the chat receipt model, or the Batch B/C/D/E/F command pipeline.
+The old `CommandToast`, `WeatherSuggestionToast`, and `DiagnosticExportToast` components
+are removed; chat receipts stay in the message list, while non-chat hints use the new
+left-bottom overlay queue and the global Toast queue.
+
+- **Message folding** applies only to assistant bubbles. The visible cap is
+  `clamp(160px, 22vh, 240px)`; while streaming, the text is clamped but never measured.
+  After streaming ends, the bubble measures once on a later animation frame. Expansion is
+  local UI state and stays expanded through following messages until the user collapses it
+  or the message row remounts. Copy-error and receipt buttons live outside the folded
+  container.
+- **Follow scrolling** treats `scrollHeight - scrollTop - clientHeight <= 48px` as the
+  bottom. A user wheel/key/drag interrupts a programmatic smooth scroll immediately and
+  the actual position wins. Fold/expand and resize change only recalculate the bottom
+  state; they do not create an “unread” pill. The pill is driven by a new `messages`
+  reference while away from the bottom and disappears when the user jumps back or reaches
+  the real bottom. `scrollend` is used where available with a 1.5s safety fallback; a
+  background/hidden Chromium window can delay smooth animations even though the final
+  state is still the bottom.
+- **Composer**: `rows=1`, grows from 1 to 6 lines using computed line height, padding and
+  border, then scrolls internally. Enter sends, Shift+Enter inserts a newline, and IME
+  composition is ignored. The textarea height is not persisted in the store.
+- **Left-bottom overlay queue** is memory-only and shows at most 2 cards. `info`/`success`
+  shrink to a focusable capsule after 6s; `warning`/`error` never auto-collapse. Cards
+  whose natural height exceeds `clamp(96px, 18vh, 160px)` start as capsules and their detail
+  scrolls inside the card when expanded. Hover or keyboard focus pauses the collapse
+  timer. The capsule has an `aria-label` and native Enter/Space activation. `warning`/
+  `error` use `aria-live="polite"`; `info`/`success` use `off`. Non-chat sources are tray/
+  settings silent toggles, diagnostic export success, weather suggestions, and failed
+  undo/receipt actions (with retry). Automatic weather suggestions still depend on the
+  existing weather refresh delivering a suggestion.
+- **Global Toast queue** is memory-only, bottom-right above the chat composer, and shows at
+  most 3 toasts with FIFO promotion. `info`/`success` auto-close after 3s; `warning`/
+  `error` after 5s; every toast can be closed manually. Its bottom offset follows the
+  composer footer height, so a six-line draft does not cover it.
+- **Settings search** keeps the input responsive while filtering waits on the existing
+  300ms `useDebouncedValue`. Raw input is empty (Escape, clear button, tab switch) means
+  the unfiltered view is restored immediately even if the debounced query has not caught
+  up; result counts and “no results” copy always use the effective (debounced) query.
+- **Receipts are not duplicated**: local-command receipts, reminder triggered/missed
+  receipts, and focus start/end/cancel receipts remain in the chat stream only. Undo and
+  reminder-action successes update the receipt and do not emit a Toast or overlay.
+  Failures show the error overlay with a retry action and a readable reason.
+- **No schema or persistence migration** was introduced. `streamingMessageId` is a
+  read-only renderer value derived from the active streaming assistant row; it is not the
+  “last assistant message”.
+
 ## 🗺️ Roadmap
 
 - [ ] **CI hardening** — the basic `typecheck + build` job is in place (`.github/workflows/ci.yml`); next: cache the Electron download, add an `npm run pack` smoke test, and publish the unpacked app as an artifact.
