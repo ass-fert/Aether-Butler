@@ -483,6 +483,11 @@ export function getLanStatus(): LanRemoteStatus {
   return buildStatus()
 }
 
+/** 仅供主进程日志脱敏读取；Token 不得进入任何日志输出 */
+export function getLanTokenForRedaction(): string | null {
+  return token
+}
+
 export function startLanRemote(): Promise<LanRemoteStatus> {
   if (stopping !== null) {
     return stopping.then(() => startLanRemote())
@@ -582,12 +587,11 @@ export function startLanRemote(): Promise<LanRemoteStatus> {
           log.warn('[lan] 生成二维码失败:', toMessage(error))
           qrDataUrl = null
         }
-        console.info(`[lan] 局域网遥控已启动: ${publicUrl}`)
+        console.info(`[lan] 局域网遥控已启动（端口 ${String(targetPort)}）`)
       } else {
         statusMessage = `运行中（端口 ${String(targetPort)}），未找到局域网 IPv4`
         console.info(`[lan] 局域网遥控已启动，但未找到局域网 IP（端口 ${String(targetPort)}）`)
       }
-      console.info(`[lan] 本次访问 Token: ${token}`)
 
       broadcastStatus()
       return buildStatus()

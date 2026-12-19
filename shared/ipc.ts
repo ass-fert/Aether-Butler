@@ -73,6 +73,18 @@ export const IPC_CHANNELS = {
   lanStop: 'lan:stop',
   /** 渲染进程向手机端广播消息（AI 回复等） */
   lanBroadcast: 'lan:broadcast',
+  /** 主进程发起流式 AI 请求（API Key 由主进程安全存储读取） */
+  aiChat: 'ai:chat',
+  /** 取消指定 requestId 的在途 AI 请求 */
+  aiAbort: 'ai:abort',
+  /** 查询主进程是否已保存 API Key（只返回布尔值） */
+  aiGetKeyStatus: 'ai:get-key-status',
+  /** 保存新的 API Key 到主进程安全存储 */
+  aiSetKey: 'ai:set-key',
+  /** 清除主进程安全存储中的 API Key */
+  aiClearKey: 'ai:clear-key',
+  /** 一次性导入旧版渲染层 localStorage 中的 API Key（导入后由渲染层清除暂存） */
+  aiImportLegacyKey: 'ai:import-legacy-key',
 } as const
 
 /** 主进程 → 渲染进程的单向事件名 */
@@ -101,6 +113,9 @@ export const LAN_MESSAGE_CHANNEL = 'lan:message'
 
 /** 局域网服务器状态变化 → 渲染进程 */
 export const LAN_STATUS_CHANNEL = 'lan:status'
+
+/** AI 流式响应片段：主进程 → 发起请求的渲染进程 */
+export const AI_STREAM_CHUNK_CHANNEL = 'ai:stream-chunk'
 
 /**
  * MQTT 连接配置。
@@ -563,12 +578,87 @@ export interface LanRemoteStatus {
 }
 
 /**
+ * AI 请求错误码（Batch A）。
+ *
+ * 'aborted' 是内部码：用户主动停止（打断/切换请求）时使用，
+ * 渲染层据此保留半截文本并标记“已停止”，不生成错误卡片。
+ */
+export type AiErrorCode =
+  | 'network'
+  | 'unauthorized'
+  | 'forbidden'
+  | 'rate_limited'
+  | 'timeout'
+  | 'parse'
+  | 'unknown'
+  | 'aborted'
+
+/** 主进程返回给渲染层的分类错误；message 为固定中文文案，不含响应体/堆栈 */
+export interface AiError {
+  code: AiErrorCode
+  message: string
+  status?: number
+}
+
+/** 对话消息：只含角色与文本，协议常量由渲染层拼装后传给主进程 */
+export interface AiChatMessage {
+  role: string
+  content: string
+}
+
+/** 主进程流式对话请求（不含 API Key） */
+export interface AiChatPayload {
+  requestId: string
+  baseUrl: string
+  model: string
+  temperature: number
+  messages: AiChatMessage[]
+  /** 可选：无数据空闲超时（毫秒），1000–120000，缺省 30000 */
+  timeoutMs?: number
+}
+
+export type AiChatResult = { ok: true } | { ok: false; error: AiError }
+
+/** 主进程 → 渲染进程的流式片段：chunk 是模型原始 JSON 文本的 delta */
+export interface AiStreamChunkPayload {
+  requestId: string
+  chunk: string
+}
+
+export interface AiKeyStatusResult {
+  configured: boolean
+}
+
+export type AiKeyOperationResult = { ok: true } | { ok: false; error: AiError }
+
+/**
+ * AI 能力命名空间（window.electronAPI.ai）。
+ *
+ * 所有网络请求、鉴权、超时、SSE 解码都在主进程完成；
+ * 渲染层只保留非敏感配置与“已配置/未配置”状态。
+ */
+export interface AiApi {
+  chat: (payload: AiChatPayload) => Promise<AiChatResult>
+  abort: (requestId: string) => Promise<boolean>
+  /** 订阅流式片段；返回取消订阅函数。渲染层按 requestId 自行过滤 */
+  onStreamChunk: (callback: (payload: AiStreamChunkPayload) => void) => Unsubscribe
+  getKeyStatus: () => Promise<AiKeyStatusResult>
+  setKey: (apiKey: string) => Promise<AiKeyOperationResult>
+  clearKey: () => Promise<AiKeyOperationResult>
+  /** 一次性导入旧版渲染层保存的 Key；主进程已有 Key 时不覆盖 */
+  importLegacyKey: (apiKey: string) => Promise<AiKeyOperationResult>
+}
+
+/**
  * 暴露到 window.electronAPI 的全部能力（白名单）。
  * preload 用 satisfies 校验实现、renderer 用它做类型提示，两边共用同一份定义。
  */
 export interface ButlerApi {
   onSystemSleep: (callback: () => void) => Unsubscribe
   onSystemWake: (callback: () => void) => Unsubscribe
+
+  /** AI 对话与 API Key 能力；所有请求在网络层由主进程发起 */
+  ai: AiApi
 
   /** 读取 MQTT 配置；密码字段会以 '***' 占位返回 */
   getMqttConfig: () => Promise<MqttConfig>

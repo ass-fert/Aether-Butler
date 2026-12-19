@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
 import {
+  AI_STREAM_CHUNK_CHANNEL,
   HEARTBEAT_CHANNEL,
   IPC_CHANNELS,
   LAN_MESSAGE_CHANNEL,
@@ -11,6 +12,11 @@ import {
   SYSTEM_CHANNELS,
   UPDATE_STATUS_CHANNEL,
   WEATHER_CONDITIONS,
+  type AiChatPayload,
+  type AiChatResult,
+  type AiKeyOperationResult,
+  type AiKeyStatusResult,
+  type AiStreamChunkPayload,
   type AppInfo,
   type ButlerApi,
   type CategoryExpenseTotal,
@@ -58,6 +64,15 @@ import {
   type VoiceModelInspection,
   type VoiceRuntimePaths,
 } from '../shared/ipc'
+import {
+  buildAiError,
+  normalizeAiApiKey,
+  normalizeAiChatPayload,
+  normalizeAiChatResult,
+  normalizeAiKeyOperationResult,
+  normalizeAiKeyStatusResult,
+  normalizeAiStreamChunkPayload,
+} from '../shared/aiProtocol'
 
 /**
  * Sprint 13：先挂官方离线语音桥。
@@ -86,6 +101,7 @@ type UpdateListener = (event: UpdateEvent) => void
 type HeartbeatListener = (trigger: HeartbeatTrigger) => void
 type MediaListener = (media: MediaInfo) => void
 type PluginEventListener = (payload: PluginEmitPayload) => void
+type AiStreamChunkListener = (payload: AiStreamChunkPayload) => void
 
 /** 每个通道只向 ipcRenderer 注册一次，内部用 Set 分发，避免重复挂载累积监听器 */
 const sleepListeners = new Set<Listener>()
@@ -97,6 +113,7 @@ const mediaListeners = new Set<MediaListener>()
 const pluginEventListeners = new Set<PluginEventListener>()
 const lanMessageListeners = new Set<(envelope: LanMessageEnvelope) => void>()
 const lanStatusListeners = new Set<(status: LanRemoteStatus) => void>()
+const aiStreamChunkListeners = new Set<AiStreamChunkListener>()
 
 function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -183,6 +200,17 @@ function notifyLanStatus(status: LanRemoteStatus): void {
   }
 }
 
+function notifyAiStreamChunk(payload: AiStreamChunkPayload): void {
+  for (const listener of aiStreamChunkListeners) {
+    try {
+      listener(payload)
+    } catch (error: unknown) {
+      // 不记录 chunk 内容，避免把模型/用户文本写进日志
+      console.error('[preload] AI 流式回调抛错:', error instanceof Error ? error.name : 'unknown')
+    }
+  }
+}
+
 const handleSleep: (event: IpcRendererEvent) => void = () => {
   notifyAll(sleepListeners)
 }
@@ -250,6 +278,16 @@ const handleLanStatus: (event: IpcRendererEvent, payload: unknown) => void = (
   notifyLanStatus(normalizeLanStatus(payload))
 }
 
+const handleAiStreamChunk: (event: IpcRendererEvent, payload: unknown) => void = (
+  _event,
+  payload,
+) => {
+  const normalized = normalizeAiStreamChunkPayload(payload)
+  if (normalized !== null) {
+    notifyAiStreamChunk(normalized)
+  }
+}
+
 ipcRenderer.on(SYSTEM_CHANNELS.sleep, handleSleep)
 ipcRenderer.on(SYSTEM_CHANNELS.wake, handleWake)
 ipcRenderer.on(MQTT_STATUS_CHANNEL, handleMqttStatus)
@@ -259,6 +297,7 @@ ipcRenderer.on(MEDIA_CHANGED_CHANNEL, handleMediaChanged)
 ipcRenderer.on(PLUGIN_EVENT_CHANNEL, handlePluginEvent)
 ipcRenderer.on(LAN_MESSAGE_CHANNEL, handleLanMessage)
 ipcRenderer.on(LAN_STATUS_CHANNEL, handleLanStatus)
+ipcRenderer.on(AI_STREAM_CHUNK_CHANNEL, handleAiStreamChunk)
 
 /** 注册监听：拒绝非函数入参，并返回可用于 useEffect 清理的取消函数 */
 function subscribe<T>(target: Set<T>, callback: T, channel: string): () => void {
@@ -1624,6 +1663,105 @@ const api = {
 
   onLanStatus: (callback: (status: LanRemoteStatus) => void): (() => void) =>
     subscribe(lanStatusListeners, callback, LAN_STATUS_CHANNEL),
+
+  ai: {
+    chat: async (payload: AiChatPayload): Promise<AiChatResult> => {
+      const safePayload = normalizeAiChatPayload(payload)
+      if (safePayload === null) {
+        return {
+          ok: false,
+          error: buildAiError('unknown', { message: 'AI 请求参数不合法，请重试。' }),
+        }
+      }
+      try {
+        const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.aiChat, safePayload)
+        return normalizeAiChatResult(raw)
+      } catch (error: unknown) {
+        console.error('[preload] AI 请求失败:', toMessage(error))
+        return {
+          ok: false,
+          error: buildAiError('unknown', { message: '无法与主进程通信，请重试。' }),
+        }
+      }
+    },
+
+    abort: async (requestId: string): Promise<boolean> => {
+      try {
+        if (typeof requestId !== 'string' || requestId.trim().length === 0) {
+          return false
+        }
+        const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.aiAbort, {
+          requestId: requestId.trim().slice(0, 120),
+        })
+        return raw === true
+      } catch (error: unknown) {
+        console.error('[preload] 取消 AI 请求失败:', toMessage(error))
+        return false
+      }
+    },
+
+    onStreamChunk: (callback: (payload: AiStreamChunkPayload) => void): (() => void) =>
+      subscribe(aiStreamChunkListeners, callback, AI_STREAM_CHUNK_CHANNEL),
+
+    getKeyStatus: async (): Promise<AiKeyStatusResult> => {
+      try {
+        const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.aiGetKeyStatus)
+        return normalizeAiKeyStatusResult(raw)
+      } catch (error: unknown) {
+        console.error('[preload] 读取 API Key 状态失败:', toMessage(error))
+        return { configured: false }
+      }
+    },
+
+    setKey: async (apiKey: string): Promise<AiKeyOperationResult> => {
+      const safeKey = normalizeAiApiKey(apiKey)
+      if (safeKey === null) {
+        return { ok: false, error: buildAiError('unknown', { message: 'API Key 不能为空。' }) }
+      }
+      try {
+        const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.aiSetKey, { apiKey: safeKey })
+        return normalizeAiKeyOperationResult(raw)
+      } catch (error: unknown) {
+        console.error('[preload] 保存 API Key 失败:', toMessage(error))
+        return {
+          ok: false,
+          error: buildAiError('unknown', { message: '无法与主进程通信，请重试。' }),
+        }
+      }
+    },
+
+    clearKey: async (): Promise<AiKeyOperationResult> => {
+      try {
+        const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.aiClearKey)
+        return normalizeAiKeyOperationResult(raw)
+      } catch (error: unknown) {
+        console.error('[preload] 清除 API Key 失败:', toMessage(error))
+        return {
+          ok: false,
+          error: buildAiError('unknown', { message: '无法与主进程通信，请重试。' }),
+        }
+      }
+    },
+
+    importLegacyKey: async (apiKey: string): Promise<AiKeyOperationResult> => {
+      const safeKey = normalizeAiApiKey(apiKey)
+      if (safeKey === null) {
+        return { ok: false, error: buildAiError('unknown', { message: 'API Key 不能为空。' }) }
+      }
+      try {
+        const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.aiImportLegacyKey, {
+          apiKey: safeKey,
+        })
+        return normalizeAiKeyOperationResult(raw)
+      } catch (error: unknown) {
+        console.error('[preload] 导入旧 API Key 失败:', toMessage(error))
+        return {
+          ok: false,
+          error: buildAiError('unknown', { message: '无法与主进程通信，请重试。' }),
+        }
+      }
+    },
+  },
 } satisfies ButlerApi
 
 contextBridge.exposeInMainWorld('electronAPI', api)

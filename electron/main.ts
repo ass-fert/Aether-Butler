@@ -2,6 +2,7 @@ import * as path from 'node:path'
 import { app, BrowserWindow, powerMonitor } from 'electron'
 import { MQTT_STATUS_CHANNEL, type MqttStatus } from '../shared/ipc'
 import { APP_ORIGIN, registerAppProtocol, registerAppScheme } from './appProtocol'
+import { disposeAiClients } from './aiClient'
 import { closeDatabase, initDatabase } from './db'
 import { registerIpcHandlers } from './ipc'
 import { disposeHeartbeat, initHeartbeat } from './heartbeat'
@@ -301,6 +302,8 @@ app.on('window-all-closed', () => {
 // 用户从任务栏/托盘退出、或 app.quit() 被调用时的兜底清理
 app.on('before-quit', () => {
   stopIdleWatch()
+  // 中止所有在途 AI 请求：主进程退出后不允许继续占用连接/回调
+  disposeAiClients()
   // 清掉更新定时器：否则退出流程里可能再发起一次 checkForUpdates
   disposeAutoUpdater()
   // 清掉主动心跳定时器：关闭应用后不允许再有任何触发源

@@ -1,5 +1,5 @@
 import { app, safeStorage } from 'electron'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import * as path from 'node:path'
 
 /**
@@ -91,6 +91,22 @@ export function saveSecureConfig(fileName: string, data: object): void {
     data: json,
   }
   writeFileSync(filePath, `${JSON.stringify(plainEnvelope, null, 2)}\n`, 'utf8')
+}
+
+/**
+ * 删除某个安全配置文件（例如用户主动清除 API Key）。
+ * 文件本来就不存在视为成功；其它 I/O 错误交给调用方转成可读提示。
+ */
+export function clearSecureConfig(fileName: string): void {
+  const filePath = getFilePath(fileName)
+  try {
+    unlinkSync(filePath)
+  } catch (error: unknown) {
+    const code = isRecord(error) && typeof error['code'] === 'string' ? error['code'] : ''
+    if (code !== 'ENOENT') {
+      throw error
+    }
+  }
 }
 
 /**

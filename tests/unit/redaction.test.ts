@@ -53,4 +53,18 @@ describe('redactSensitiveText', () => {
   it('空字符串原样返回', () => {
     expect(redactSensitiveText('')).toBe('')
   })
+
+  it('脱敏日志行中的 Authorization 头与 apiKey 字段', () => {
+    const line = 'request failed Authorization: Bearer sk-log-123; apiKey=sk-log-456'
+    const sanitized = redactSensitiveText(line)
+    expect(sanitized).not.toContain('sk-log-123')
+    expect(sanitized).not.toContain('sk-log-456')
+    expect(sanitized).toContain(REDACTED)
+  })
+
+  it('脱敏局域网启动 URL 中的 token 与单独传入的 Token', () => {
+    const line = 'lan started: http://192.168.1.5:8080/?token=654321'
+    expect(redactSensitiveText(line)).not.toContain('654321')
+    expect(redactSensitiveText('token 654321', ['654321'])).toBe(`token ${REDACTED}`)
+  })
 })

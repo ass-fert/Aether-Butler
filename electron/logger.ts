@@ -8,6 +8,9 @@ import {
   type LogExportResult,
   type RendererLogPayload,
 } from '../shared/ipc'
+import { redactSensitiveText } from '../shared/redaction'
+import { getAiKeyForRedaction } from './aiClient'
+import { getLanTokenForRedaction } from './lanRemote'
 
 /**
  * 本地崩溃日志（Sprint 8.1 任务二）。
@@ -50,6 +53,28 @@ let rendererLogPath = ''
  * 不设置 console transport（level=false），否则每条前端错误都会在终端再刷一遍。
  */
 let rendererLogger: ReturnType<typeof log.create> | null = null
+
+/** 导出/写入日志前需要替换掉的当前秘密值：API Key、局域网 Token */
+function collectLogSecrets(): string[] {
+  const secrets: string[] = []
+  try {
+    const key = getAiKeyForRedaction()
+    if (key !== null && key.length > 0) {
+      secrets.push(key)
+    }
+  } catch {
+    // 读取失败时仍按通用模式脱敏，不影响导出
+  }
+  try {
+    const token = getLanTokenForRedaction()
+    if (token !== null && token.length > 0) {
+      secrets.push(token)
+    }
+  } catch {
+    // 同上
+  }
+  return secrets
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -177,13 +202,19 @@ export function parseRendererLogPayload(raw: unknown): RendererLogPayload | null
 }
 
 /** 把一条渲染进程异常写进 renderer.log */
-export function writeRendererLog(payload: RendererLogPayload): void {
+export function writeRendererLog(
+  payload: RendererLogPayload,
+  knownSecrets: readonly string[] = collectLogSecrets(),
+): void {
   if (rendererLogger === null) {
     return
   }
-  const head = `[${payload.source}] ${payload.message}`
-  const text =
-    payload.stack === undefined || payload.stack.length === 0 ? head : `${head}\n${payload.stack}`
+  const head = `[${payload.source}] ${redactSensitiveText(payload.message, knownSecrets)}`
+  const stack =
+    payload.stack === undefined || payload.stack.length === 0
+      ? ''
+      : redactSensitiveText(payload.stack, knownSecrets)
+  const text = stack.length === 0 ? head : `${head}\n${stack}`
 
   switch (payload.level) {
     case 'error':
@@ -205,10 +236,13 @@ export function writeRendererLog(payload: RendererLogPayload): void {
  * 不打包 zip 的原因：日志只有两三个文本文件，压缩没有收益，反而多一步解压；
  * 直接打开文件夹，用户可以把整个 logs 目录拖给开发者。
  */
-export function exportDiagnostics(lines: string[]): LogExportResult {
+export function exportDiagnostics(
+  lines: string[],
+  knownSecrets: readonly string[] = collectLogSecrets(),
+): LogExportResult {
   const safeLines = lines
     .filter((line) => line.trim().length > 0)
-    .map((line) => line.slice(0, MAX_DIAGNOSTIC_LINE_LENGTH))
+    .map((line) => redactSensitiveText(line, knownSecrets).slice(0, MAX_DIAGNOSTIC_LINE_LENGTH))
     .slice(-MAX_DIAGNOSTIC_LINES)
 
   try {
