@@ -2,6 +2,10 @@ import { ImagePlus, Plus, Trash2, UserRound } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { ChangeEvent, ReactElement } from 'react'
 import { useDebouncedField } from '@/hooks/useDebouncedValue'
+import {
+  MAX_EMPTY_REPLY_FALLBACK_LENGTH,
+  buildDefaultEmptyReplyFallback,
+} from '@/core/characterFallback'
 import { listTtsVoices, type TtsVoiceOption } from '@/core/ttsService'
 import { useAppStore } from '@/store/useAppStore'
 import type { CharacterProfile } from '@/store/useAppStore'
@@ -138,6 +142,7 @@ export default function CharacterSection({
       avatar: '',
       systemPrompt: aiPrompt,
       voiceId: '',
+      emptyReplyFallback: '',
     }
     addCharacter(id, profile)
     switchCharacter(id)
@@ -179,7 +184,7 @@ export default function CharacterSection({
         <div>
           <p className="text-sm font-semibold text-ink">角色管理</p>
           <p className="mt-0.5 text-[10px] leading-relaxed text-ink-faint">
-            每个角色拥有独立模型、头像、人设与 TTS 音色；切换后立即生效。
+            每个角色拥有独立模型、头像、人设、空回复兜底句与 TTS 音色；切换后立即生效。
           </p>
         </div>
         <button
@@ -355,6 +360,25 @@ export default function CharacterSection({
                 rows={5}
                 className={`${INPUT_CLASS} resize-none leading-relaxed`}
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor={`character-fallback-${id}`} className={LABEL_CLASS}>
+                空回复兜底句
+              </label>
+              <DebouncedTextField
+                id={`character-fallback-${id}`}
+                value={profile.emptyReplyFallback ?? ''}
+                onCommit={(next) => {
+                  updateCharacter(id, { emptyReplyFallback: next })
+                }}
+                placeholder={`留空自动生成：${buildDefaultEmptyReplyFallback(profile.name)}`}
+                maxLength={MAX_EMPTY_REPLY_FALLBACK_LENGTH}
+                className={INPUT_CLASS}
+              />
+              <p className="text-[10px] leading-relaxed text-ink-faint">
+                AI 返回空文本且没有有效动作时使用；留空则按角色名自动生成（最多 40 字）。
+              </p>
             </div>
           </section>
         )

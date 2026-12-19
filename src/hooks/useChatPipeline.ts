@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Message } from '@/components/ChatArea'
+import type { Message, MessageError } from '@/components/ChatArea'
 import { dispatchAction } from '@/core/actionRouter'
 import { resolveEmptyReplyFallback } from '@/core/characterFallback'
 import {
   isAbortError,
+  isAiRequestError,
   parseAIResponse,
   streamChat,
   type AIActionType,
@@ -50,6 +51,16 @@ function createMessageId(prefix: string): string {
 
 function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** 把任意请求异常收窄成给 UI 的安全错误信息（不暴露原始堆栈/响应体） */
+function toMessageError(error: unknown): MessageError {
+  if (isAiRequestError(error)) {
+    return error.status === undefined
+      ? { code: error.code, message: error.message }
+      : { code: error.code, message: error.message, status: error.status }
+  }
+  return { code: 'unknown', message: 'AI 请求失败，请稍后重试。' }
 }
 
 async function loadMemoryContext(query: string): Promise<string | null> {
@@ -136,6 +147,8 @@ export interface ChatPipeline {
   handleToggleVoice: () => void
   handleOpenVoiceModelDir: () => void
   handleBargeIn: () => void
+  /** 停止当前生成（保留半截文本并标记“已停止”，不产生错误卡片） */
+  stopGeneration: () => void
 }
 
 export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline {
@@ -151,6 +164,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
   const requestSeqRef = useRef(0)
   const dispatchInputGuardRef = useRef<boolean>(false)
   const abortRef = useRef<AbortController | null>(null)
+  const activeAssistantRef = useRef<{ requestId: number; messageId: string } | null>(null)
   const spokenOffsetRef = useRef(0)
   const ttsStartedAtRef = useRef(0)
   const lastFinalRef = useRef<{ text: string; at: number } | null>(null)
@@ -320,6 +334,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       content: trimmed,
     }
     const assistantId = createMessageId('assistant')
+    activeAssistantRef.current = { requestId, messageId: assistantId }
 
     const history: ChatMessage[] = messages
       .filter((message) => message.role !== 'system' && message.content.trim().length > 0)
@@ -401,7 +416,10 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         void handleAIResponsePlugins(parsed, finalContent, trimmed)
       } catch (error: unknown) {
         const aborted =
-          isAbortError(error) || controller.signal.aborted || requestSeqRef.current !== requestId
+          isAbortError(error) ||
+          (isAiRequestError(error) && error.code === 'aborted') ||
+          controller.signal.aborted ||
+          requestSeqRef.current !== requestId
 
         if (aborted) {
           if (requestSeqRef.current === requestId) {
@@ -413,23 +431,19 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
           return
         }
 
-        const reason = toMessage(error)
-        console.error('[AI] 对话失败:', reason)
+        const displayError = toMessageError(error)
+        console.error(
+          '[AI] 对话失败:',
+          displayError.code,
+          displayError.status === undefined ? '-' : String(displayError.status),
+        )
         ttsService.stop()
 
         if (requestSeqRef.current === requestId) {
           setMessages((prev) =>
-            prev.map((message) => {
-              if (message.id !== assistantId) {
-                return message
-              }
-              const notice = `⚠️ ${reason}`
-              return {
-                ...message,
-                content:
-                  message.content.trim().length > 0 ? `${message.content}\n\n${notice}` : notice,
-              }
-            }),
+            prev.map((message) =>
+              message.id === assistantId ? { ...message, error: displayError } : message,
+            ),
           )
           setIsGenerating(false)
           if (voiceEnabled) {
@@ -440,6 +454,9 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         if (requestSeqRef.current === requestId) {
           setIsGenerating(false)
           abortRef.current = null
+          if (activeAssistantRef.current?.requestId === requestId) {
+            activeAssistantRef.current = null
+          }
         }
       }
     })()
@@ -477,6 +494,22 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     }
   }
 
+  /** 标记当前助手消息为“已停止”：仅在已有半截文本时显示标记，不生成错误卡片 */
+  const markActiveAssistantStopped = useCallback((): void => {
+    const active = activeAssistantRef.current
+    if (active === null) {
+      return
+    }
+    activeAssistantRef.current = null
+    setMessages((prev) =>
+      prev.map((message) =>
+        message.id === active.messageId && message.content.trim().length > 0
+          ? { ...message, stopped: true }
+          : message,
+      ),
+    )
+  }, [])
+
   const interruptVoice = useCallback(
     (force = false): void => {
       const current = useAppStore.getState().voice
@@ -496,13 +529,34 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       abortRef.current = null
       ttsService.stop()
       setIsGenerating(false)
+      markActiveAssistantStopped()
       updateVoice({
         state: current.enabled ? 'listening' : 'idle',
         interim: '',
       })
     },
-    [updateVoice],
+    [markActiveAssistantStopped, updateVoice],
   )
+
+  /** 文本生成的手动停止入口：不依赖语音状态，用户点击“停止”时调用 */
+  const stopGeneration = useCallback((): void => {
+    if (abortRef.current === null && activeAssistantRef.current === null) {
+      return
+    }
+    requestSeqRef.current += 1
+    abortRef.current?.abort()
+    abortRef.current = null
+    ttsService.stop()
+    setIsGenerating(false)
+    markActiveAssistantStopped()
+    const current = useAppStore.getState().voice
+    if (current.state !== 'idle' || current.enabled) {
+      updateVoice({
+        state: current.enabled ? 'listening' : 'idle',
+        interim: '',
+      })
+    }
+  }, [markActiveAssistantStopped, updateVoice])
 
   const handleVoiceSpeechStart = (): void => {
     const current = useAppStore.getState().voice
@@ -637,6 +691,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       ttsService.stop()
       abortRef.current?.abort()
       abortRef.current = null
+      activeAssistantRef.current = null
     }
   }, [])
 
@@ -669,5 +724,6 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     handleToggleVoice,
     handleOpenVoiceModelDir,
     handleBargeIn,
+    stopGeneration,
   }
 }

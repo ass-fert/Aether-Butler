@@ -28,6 +28,8 @@ import type { SettingsSectionProps } from './settings/settingsTypes'
 export interface SettingsPanelProps {
   open: boolean
   onClose: () => void
+  /** 打开时按需定位到指定分类（例如错误卡片的“打开设置” → ai） */
+  requestedTab?: SettingsTabId | null
 }
 
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
@@ -71,7 +73,11 @@ const SECTION_COMPONENTS: Record<SettingsTabId, LazyExoticComponent<SettingsComp
  * 业务逻辑（AI 请求、模型加载、语音、插件、局域网遥控）全部保持原样，
  * 这里只负责导航、搜索、懒加载与重置编排。
  */
-export default function SettingsPanel({ open, onClose }: SettingsPanelProps): ReactElement {
+export default function SettingsPanel({
+  open,
+  onClose,
+  requestedTab = null,
+}: SettingsPanelProps): ReactElement {
   const rawThemeColor = useAppStore((state) => state.layout.themeColor)
   const resetStore = useAppStore((state) => state.reset)
   const safeThemeColor = HEX_COLOR_PATTERN.test(rawThemeColor)
@@ -143,6 +149,15 @@ export default function SettingsPanel({ open, onClose }: SettingsPanelProps): Re
     }
   }, [open])
 
+  // 外部请求定位分类（错误卡片“打开设置” → AI 引擎）；只响应 open/requestedTab 变化，
+  // 之后用户仍可自由切换分类，不会被反复拉回。
+  useEffect(() => {
+    if (!open || requestedTab === null) {
+      return
+    }
+    setActiveTab(requestedTab)
+  }, [open, requestedTab])
+
   // Esc：优先关闭确认框，其次关闭面板
   useEffect(() => {
     if (!open) {
@@ -186,11 +201,22 @@ export default function SettingsPanel({ open, onClose }: SettingsPanelProps): Re
         window.setTimeout(resolve, RESET_FLUSH_WAIT_MS)
       })
 
-      // 顺序很重要：先清空持久化，再让 store 回到默认值（persist 会把默认值写回）
+      // 顺序很重要（Batch A）：
+      // 1) 等防抖落盘；2) 清除主进程安全存储中的 API Key；3) 清 localStorage；
+      // 4) store 回到默认值；5) 重启。API Key 已不在渲染持久化里，必须单独清主进程。
+      const api = window.electronAPI
+      if (api !== undefined) {
+        const cleared = await api.ai.clearKey()
+        if (!cleared.ok) {
+          setResetting(false)
+          setResetError(cleared.error.message)
+          return
+        }
+      }
+
       window.localStorage.clear()
       resetStore()
 
-      const api = window.electronAPI
       if (api !== undefined && typeof api.relaunchApp === 'function') {
         const relaunched = await api.relaunchApp()
         if (relaunched) {

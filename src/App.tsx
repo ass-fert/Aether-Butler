@@ -29,6 +29,7 @@ import { HAND_GESTURE_LABELS } from '@/core/gestureTypes'
 import { useChatPipeline } from '@/hooks/useChatPipeline'
 import { useSystemIntegration } from '@/hooks/useSystemIntegration'
 import { useAppStore } from '@/store/useAppStore'
+import type { SettingsTabId } from '@/components/settings/settingsNav'
 
 /**
  * 大组件按需加载（Sprint 8.2）。
@@ -117,6 +118,7 @@ export default function App(): ReactElement {
     handleToggleVoice,
     handleOpenVoiceModelDir,
     handleBargeIn,
+    stopGeneration,
     handleLive2DInteraction,
   } = useChatPipeline()
 
@@ -138,6 +140,8 @@ export default function App(): ReactElement {
   })
 
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false)
+  /** 打开设置时请求定位的分类（例如错误卡片的“打开设置” → AI 引擎） */
+  const [settingsRequestedTab, setSettingsRequestedTab] = useState<SettingsTabId | null>(null)
   /**
    * 懒加载组件的「是否已挂载过」标记。
    * 关闭时需要组件仍在树上才能播放 AnimatePresence 退出动画。
@@ -155,11 +159,13 @@ export default function App(): ReactElement {
   // 用 useCallback 固定引用：SettingsPanel 的 Esc 监听依赖 onClose
   const handleCloseSettings = useCallback((): void => {
     setSettingsOpen(false)
+    setSettingsRequestedTab(null)
   }, [])
 
   /** 打开设置：先挂载懒加载组件，Suspense 会立即显示抽屉占位 */
-  const handleOpenSettings = useCallback((): void => {
+  const handleOpenSettings = useCallback((requestedTab?: SettingsTabId): void => {
     setSettingsMounted(true)
+    setSettingsRequestedTab(requestedTab ?? null)
     setSettingsOpen(true)
   }, [])
 
@@ -371,7 +377,9 @@ export default function App(): ReactElement {
             type="button"
             aria-label="设置"
             title="打开设置"
-            onClick={handleOpenSettings}
+            onClick={() => {
+              handleOpenSettings()
+            }}
             className="app-no-drag flex h-9 w-9 items-center justify-center rounded-xl border border-white/60 bg-white/50 text-ink-soft transition-colors hover:bg-white/80"
           >
             <Settings className="h-4 w-4" strokeWidth={2} />
@@ -395,6 +403,10 @@ export default function App(): ReactElement {
           // 按钮反而误导（用户会去翻模型目录，而问题在网络）
           onOpenModelDir={voiceModel.sttEngine === 'offline' ? handleOpenVoiceModelDir : undefined}
           onBargeIn={handleBargeIn}
+          onStopGeneration={stopGeneration}
+          onOpenSettings={() => {
+            handleOpenSettings('ai')
+          }}
         />
       </section>
 
@@ -403,7 +415,11 @@ export default function App(): ReactElement {
       {settingsMounted ? (
         <ErrorBoundary section="设置面板" variant="panel">
           <Suspense fallback={<LazyFallback label="正在加载设置面板…" variant="drawer" />}>
-            <SettingsPanel open={settingsOpen} onClose={handleCloseSettings} />
+            <SettingsPanel
+              open={settingsOpen}
+              onClose={handleCloseSettings}
+              requestedTab={settingsRequestedTab}
+            />
           </Suspense>
         </ErrorBoundary>
       ) : null}

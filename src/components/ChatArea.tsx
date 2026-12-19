@@ -1,19 +1,32 @@
-import { AudioLines, Loader2, Mic, MicOff, Send } from 'lucide-react'
+import { AlertTriangle, AudioLines, Loader2, Mic, MicOff, Send, Square } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useAppStore } from '@/store/useAppStore'
 import type { VoiceState } from '@/store/useAppStore'
+import type { AiErrorCode } from '../../shared/ipc'
 
 /**
  * 单条消息。
  * role 增加 'system'（Sprint 5.1）：用于展示「已发送硬件指令」这类系统反馈，
  * 它既不是用户说的话，也不是 AI 说的话，塞进 assistant 气泡会误导阅读。
+ *
+ * Batch A 新增：
+ * - error：分类后的 AI 请求错误，渲染为可操作的错误卡片（重试 / 打开设置 / 复制详情）；
+ * - stopped：用户主动停止生成时保留半截文本并显示“已停止”。
  */
+export interface MessageError {
+  code: AiErrorCode
+  message: string
+  status?: number
+}
+
 export interface Message {
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
+  error?: MessageError
+  stopped?: boolean
 }
 
 export interface ChatAreaProps {
@@ -36,6 +49,10 @@ export interface ChatAreaProps {
   onOpenModelDir?: () => void
   /** 手动打断（Esc / 按钮） */
   onBargeIn: () => void
+  /** 停止当前文本生成（保留半截文本，标记“已停止”） */
+  onStopGeneration: () => void
+  /** 打开设置（错误卡片“打开设置”） */
+  onOpenSettings: () => void
 }
 
 const DISABLED_BUTTON_COLOR = 'rgba(126, 144, 166, 0.45)'
@@ -48,8 +65,41 @@ const VOICE_STATE_LABEL: Record<VoiceState, string> = {
   speaking: '正在播报…（说话或 Esc 打断）',
 }
 
+const ERROR_CODE_LABELS: Record<AiErrorCode, string> = {
+  network: '网络错误',
+  unauthorized: '鉴权失败',
+  forbidden: '无权限',
+  rate_limited: '请求受限',
+  timeout: '请求超时',
+  parse: '响应解析失败',
+  unknown: '未知错误',
+  aborted: '已停止',
+}
+
+const ERROR_BUTTON_CLASS =
+  'rounded-md border border-rose-200 bg-white/80 px-2 py-1 text-[10px] font-medium text-rose-600 transition-colors hover:bg-white disabled:cursor-not-allowed disabled:opacity-50'
+
+function formatErrorDetail(error: MessageError): string {
+  const lines = ['AI 请求失败', `错误码：${error.code}`]
+  if (error.status !== undefined) {
+    lines.push(`HTTP 状态：${error.status}`)
+  }
+  lines.push(`说明：${error.message}`)
+  return lines.join('\n')
+}
+
+function findPreviousUserText(messages: Message[], index: number): string | null {
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const candidate = messages[cursor]
+    if (candidate.role === 'user' && candidate.content.trim().length > 0) {
+      return candidate.content
+    }
+  }
+  return null
+}
+
 /**
- * 对话区（Sprint 2.3 骨架 / 4.4 流式状态 / 5.1 系统消息）。
+ * 对话区（Sprint 2.3 骨架 / 4.4 流式状态 / 5.1 系统消息 / Batch A 错误卡片）。
  *
  * 这仍然是一个「完全受控的哑组件」：不发请求、不存对话历史、不自己造消息。
  * 消息从 props 进来，发送意图从 onSendMessage 出去，生成状态由 isGenerating 决定。
@@ -66,12 +116,16 @@ export default function ChatArea({
   onToggleVoice,
   onOpenModelDir,
   onBargeIn,
+  onStopGeneration,
+  onOpenSettings,
 }: ChatAreaProps): ReactElement {
   // 主题色只订阅 layout 分块，避免 ai / model 变化导致对话区重渲染
   const themeColor = useAppStore((state) => state.layout.themeColor)
 
   const [text, setText] = useState<string>('')
+  const [copiedId, setCopiedId] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
 
   /**
    * 消息变化后滚到底部。
@@ -84,6 +138,14 @@ export default function ChatArea({
       block: 'end',
     })
   }, [messages, isGenerating])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
 
   const trimmedText = text.trim()
   const canSend = !isGenerating && trimmedText.length > 0
@@ -108,6 +170,31 @@ export default function ChatArea({
     submit()
   }
 
+  const handleCopyError = (message: Message): void => {
+    if (message.error === undefined) {
+      return
+    }
+    if (typeof navigator.clipboard?.writeText !== 'function') {
+      return
+    }
+    const detail = formatErrorDetail(message.error)
+    void navigator.clipboard
+      .writeText(detail)
+      .then(() => {
+        setCopiedId(message.id)
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current)
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopiedId(null)
+          copyTimerRef.current = null
+        }, 2000)
+      })
+      .catch(() => {
+        // 剪贴板不可用时静默忽略，不打断对话
+      })
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* 消息列表 */}
@@ -124,7 +211,7 @@ export default function ChatArea({
           </div>
         ) : null}
 
-        {messages.map((message) => {
+        {messages.map((message, index) => {
           // 系统提示：居中小胶囊，不是对话气泡
           if (message.role === 'system') {
             return (
@@ -143,10 +230,14 @@ export default function ChatArea({
           }
 
           const isUser = message.role === 'user'
-          // 空的 assistant 气泡不渲染：那只是流式占位的壳，画出来会是一条奇怪的空气泡
-          if (!isUser && message.content.length === 0) {
+          // 空的 assistant 气泡不渲染；但带错误卡片的空消息必须渲染
+          if (!isUser && message.content.length === 0 && message.error === undefined) {
             return null
           }
+
+          const retryText =
+            message.error === undefined ? null : findPreviousUserText(messages, index)
+          const showBubble = isUser || message.content.length > 0
 
           return (
             <motion.div
@@ -168,14 +259,76 @@ export default function ChatArea({
               )}
 
               <div
-                className={`max-w-[78%] whitespace-pre-wrap break-words rounded-2xl px-4 py-2.5 text-sm leading-relaxed shadow-card ${
-                  isUser
-                    ? 'rounded-tr-md text-white'
-                    : 'rounded-tl-md border border-white/60 bg-white/85 text-ink'
+                className={`flex min-w-0 max-w-[78%] flex-col gap-1 ${
+                  isUser ? 'items-end' : 'items-start'
                 }`}
-                style={isUser ? { backgroundColor: themeColor } : undefined}
               >
-                {message.content}
+                {showBubble ? (
+                  <div
+                    className={`whitespace-pre-wrap break-words rounded-2xl px-4 py-2.5 text-sm leading-relaxed shadow-card ${
+                      isUser
+                        ? 'rounded-tr-md text-white'
+                        : 'rounded-tl-md border border-white/60 bg-white/85 text-ink'
+                    }`}
+                    style={isUser ? { backgroundColor: themeColor } : undefined}
+                  >
+                    {message.content}
+                  </div>
+                ) : null}
+
+                {message.stopped === true ? (
+                  <span className="rounded-full border border-white/60 bg-white/70 px-2 py-0.5 text-[10px] text-ink-faint">
+                    已停止
+                  </span>
+                ) : null}
+
+                {message.error !== undefined ? (
+                  <div
+                    role="alert"
+                    className="w-full rounded-2xl border border-rose-200/80 bg-rose-50/90 px-3.5 py-2.5 text-xs text-rose-700 shadow-card"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="break-words font-medium leading-snug">
+                          {message.error.message}
+                        </p>
+                        <p className="text-[10px] leading-snug text-rose-500">
+                          {message.error.status !== undefined
+                            ? `HTTP ${message.error.status} · `
+                            : ''}
+                          {ERROR_CODE_LABELS[message.error.code]}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {retryText !== null ? (
+                            <button
+                              type="button"
+                              disabled={isGenerating}
+                              onClick={() => {
+                                onSendMessage(retryText)
+                              }}
+                              className={ERROR_BUTTON_CLASS}
+                            >
+                              重试
+                            </button>
+                          ) : null}
+                          <button type="button" onClick={onOpenSettings} className={ERROR_BUTTON_CLASS}>
+                            打开设置
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleCopyError(message)
+                            }}
+                            className={ERROR_BUTTON_CLASS}
+                          >
+                            {copiedId === message.id ? '已复制' : '复制详情'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             </motion.div>
           )
@@ -323,16 +476,28 @@ export default function ChatArea({
             )}
           </button>
 
-          <button
-            type="button"
-            aria-label="发送"
-            disabled={!canSend}
-            onClick={submit}
-            className="app-no-drag flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-white shadow-md transition-colors disabled:cursor-not-allowed"
-            style={{ backgroundColor: canSend ? themeColor : DISABLED_BUTTON_COLOR }}
-          >
-            <Send className="h-4 w-4" strokeWidth={2} />
-          </button>
+          {isGenerating ? (
+            <button
+              type="button"
+              aria-label="停止生成"
+              title="停止生成"
+              onClick={onStopGeneration}
+              className="app-no-drag flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-rose-500 text-white shadow-md transition-colors hover:bg-rose-600"
+            >
+              <Square className="h-3.5 w-3.5" fill="currentColor" strokeWidth={0} />
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label="发送"
+              disabled={!canSend}
+              onClick={submit}
+              className="app-no-drag flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-white shadow-md transition-colors disabled:cursor-not-allowed"
+              style={{ backgroundColor: canSend ? themeColor : DISABLED_BUTTON_COLOR }}
+            >
+              <Send className="h-4 w-4" strokeWidth={2} />
+            </button>
+          )}
         </div>
       </footer>
     </div>
