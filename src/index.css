@@ -10,6 +10,38 @@
 @layer base {
   :root {
     color-scheme: light;
+    --ui-surface: rgba(255, 255, 255, 0.78);
+    --ui-surface-strong: rgba(255, 255, 255, 0.94);
+    --ui-surface-muted: rgba(255, 255, 255, 0.58);
+    --ui-border: rgba(255, 255, 255, 0.68);
+    --ui-text-main: #1b2a41;
+    --ui-text-muted: #42566f;
+    --ui-accent: #4f46e5;
+    --ui-accent-contrast: #ffffff;
+    --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 14%, transparent);
+    --ui-success: #059669;
+    --ui-warning: #d97706;
+    --ui-danger: #e11d48;
+    --ui-radius-sm: 8px;
+    --ui-radius-md: 12px;
+    --ui-radius-lg: 16px;
+    --ui-radius-xl: 24px;
+    --ui-radius-pill: 9999px;
+    --ui-shadow-panel: 0 2px 12px rgba(27, 42, 65, 0.08);
+    --ui-shadow-float: 0 8px 32px rgba(27, 42, 65, 0.12);
+    --ui-shadow-modal: 0 24px 72px rgba(15, 23, 42, 0.28);
+    --ui-blur-light: 14px;
+    --ui-blur-strong: 24px;
+    --ui-space-1: 4px;
+    --ui-space-2: 8px;
+    --ui-space-3: 12px;
+    --ui-space-4: 16px;
+    --ui-space-6: 24px;
+    --ui-font-caption: 12px;
+    --ui-font-body: 14px;
+    --ui-font-title: 16px;
+    --ui-font-heading: 20px;
+    --ui-font-display: 28px;
   }
 
   html,

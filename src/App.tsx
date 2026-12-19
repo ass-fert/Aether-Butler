@@ -34,6 +34,7 @@ import { HAND_GESTURE_LABELS } from '@/core/gestureTypes'
 import { useChatPipeline } from '@/hooks/useChatPipeline'
 import { useSystemIntegration } from '@/hooks/useSystemIntegration'
 import { dismissOverlay, pushOverlay } from '@/core/overlayQueue'
+import { resolveUiAccent } from '@/core/uiTheme'
 import { useAppStore } from '@/store/useAppStore'
 import type { SettingsTabId } from '@/components/settings/settingsNav'
 
@@ -112,6 +113,13 @@ export default function App(): ReactElement {
   const expensePanelOpen = useAppStore((state) => state.expensePanelOpen)
   const setExpensePanelOpen = useAppStore((state) => state.setExpensePanelOpen)
   const openExpensePanel = useAppStore((state) => state.openExpensePanel)
+
+  useEffect(() => {
+    document.documentElement.style.setProperty(
+      '--ui-accent',
+      resolveUiAccent(themeColor),
+    )
+  }, [themeColor])
 
   const {
     messages,
