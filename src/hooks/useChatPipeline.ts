@@ -26,6 +26,8 @@ import {
   type CommandUndoResult,
   type LocalCommandEnvironment,
   type LocalCommandExecutionResult,
+  type LocalCommandReceipt,
+  type ReceiptActionOutcome,
 } from '@/core/localCommandExecutor'
 import {
   parseLocalCommand,
@@ -40,6 +42,8 @@ import type {
   FocusCancelResult,
   FocusStartResult,
   IpcResult,
+  ReminderMissedPayload,
+  ReminderTriggeredPayload,
 } from '../../shared/ipc'
 
 /**
@@ -83,6 +87,12 @@ function toMessageError(error: unknown): MessageError {
       : { code: error.code, message: error.message, status: error.status }
   }
   return { code: 'unknown', message: 'AI 请求失败，请稍后重试。' }
+}
+
+function formatReminderTime(ms: number): string {
+  const date = new Date(ms)
+  const pad2 = (value: number): string => String(value).padStart(2, '0')
+  return `${String(date.getFullYear())}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`
 }
 
 async function loadMemoryContext(query: string): Promise<string | null> {
@@ -193,6 +203,8 @@ export interface ChatPipeline {
   stopGeneration: () => void
   /** 撤销一条本地命令回执；幂等，成功后把回执标记为已撤销并弹出 Toast */
   undoReceipt: (receiptId: string) => Promise<void>
+  /** 提醒回执的推迟/关闭等按钮动作 */
+  handleReceiptAction: (receiptId: string, actionId: string) => Promise<void>
   /** 本地命令回执的轻量 Toast（撤销确认/失败） */
   commandToast: CommandToastState | null
   dismissCommandToast: () => void
@@ -218,6 +230,9 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
   const latestPartialRef = useRef('')
   const ttsTextRef = useRef('')
   const undoRegistryRef = useRef(new Map<string, () => Promise<CommandUndoResult>>())
+  const receiptActionRegistryRef = useRef(
+    new Map<string, () => Promise<ReceiptActionOutcome>>(),
+  )
   const [commandToast, setCommandToast] = useState<CommandToastState | null>(null)
   const commandToastTimerRef = useRef<number | null>(null)
   const commandToastSeqRef = useRef(0)
@@ -284,6 +299,44 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     [showCommandToast],
   )
 
+  const handleReceiptAction = useCallback(
+    async (receiptId: string, actionId: string): Promise<void> => {
+      const handler = receiptActionRegistryRef.current.get(`${receiptId}:${actionId}`)
+      if (handler === undefined) {
+        return
+      }
+      let outcome: ReceiptActionOutcome
+      try {
+        outcome = await handler()
+      } catch {
+        outcome = { ok: false, message: '操作失败，请稍后重试。' }
+      }
+      if (!outcome.ok) {
+        showCommandToast(outcome.message ?? '操作失败，请稍后重试。', 'error')
+        return
+      }
+      if (outcome.receipt !== undefined) {
+        const nextReceipt = outcome.receipt
+        setMessages((prev) =>
+          prev.map((message) =>
+            message.receipt?.id === receiptId
+              ? { ...message, receipt: nextReceipt, content: nextReceipt.summary }
+              : message,
+          ),
+        )
+        for (const key of Array.from(receiptActionRegistryRef.current.keys())) {
+          if (key.startsWith(`${receiptId}:`)) {
+            receiptActionRegistryRef.current.delete(key)
+          }
+        }
+      }
+      if (outcome.message !== undefined) {
+        showCommandToast(outcome.message, 'success')
+      }
+    },
+    [showCommandToast],
+  )
+
   const appendAssistantMessage = useCallback(
     (text: string, speakMode: AssistantSpeakMode = 'voice-enabled'): void => {
       const line = text.trim()
@@ -335,6 +388,16 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     },
     [appendAssistantMessage],
   )
+
+  const appendSystemReceipt = useCallback((receipt: LocalCommandReceipt): void => {
+    const receiptMessage: Message = {
+      id: createMessageId('receipt'),
+      role: 'system',
+      content: receipt.summary,
+      receipt,
+    }
+    setMessages((prev) => [...prev, receiptMessage])
+  }, [])
 
   const handleLive2DInteraction = useCallback(
     (dialogue: string): void => {
@@ -393,6 +456,158 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       updateVoice({ state: 'listening', interim: '' })
     }
   }
+
+  /** 提醒事件不是语音命令命中，但同样遵守静默闸门：非静默时播报固定摘要 */
+  const speakReminderSummary = (text: string): void => {
+    const state = useAppStore.getState()
+    if (state.silentMode || !isTtsSupported()) {
+      return
+    }
+    if (state.voice.enabled) {
+      ttsTextRef.current = `${ttsTextRef.current}${text}`.slice(-1200)
+      if (state.voice.state !== 'speaking') {
+        ttsStartedAtRef.current = Date.now()
+        updateVoice({ state: 'speaking', interim: '' })
+      }
+      ttsService.speak(text, handleTtsDrained)
+    } else {
+      ttsService.speak(text)
+    }
+  }
+
+  const handleReminderTriggeredEvent = (payload: ReminderTriggeredPayload): void => {
+    const receipt: LocalCommandReceipt = {
+      id: createMessageId('reminder'),
+      kind: 'reminder_triggered',
+      summary: `提醒：${payload.title}`,
+      detailLines: [`原定时间：${formatReminderTime(payload.dueAt)}`],
+      tone: 'info',
+      undoable: false,
+      undone: false,
+      actions: [
+        { id: 'snooze_10m', label: '推迟 10 分钟' },
+        { id: 'dismiss', label: '关闭' },
+      ],
+    }
+    receiptActionRegistryRef.current.set(
+      `${receipt.id}:snooze_10m`,
+      async (): Promise<ReceiptActionOutcome> => {
+        const bridge = window.electronAPI
+        if (bridge === undefined) {
+          return { ok: false, message: '无法与主进程通信，请稍后重试。' }
+        }
+        const result = await bridge.dbOperation('snooze_reminder', {
+          id: payload.id,
+          snoozedUntil: Date.now() + 10 * 60_000,
+        })
+        if (!result.ok) {
+          return { ok: false, message: `推迟失败：${result.error ?? '请稍后重试。'}` }
+        }
+        return {
+          ok: true,
+          message: '已推迟 10 分钟',
+          receipt: { ...receipt, actions: [], statusText: '已推迟 10 分钟' },
+        }
+      },
+    )
+    receiptActionRegistryRef.current.set(
+      `${receipt.id}:dismiss`,
+      async (): Promise<ReceiptActionOutcome> => {
+        const bridge = window.electronAPI
+        if (bridge === undefined) {
+          return { ok: false, message: '无法与主进程通信，请稍后重试。' }
+        }
+        const result = await bridge.dbOperation('delete_reminder', { id: payload.id })
+        if (!result.ok) {
+          return { ok: false, message: `关闭失败：${result.error ?? '请稍后重试。'}` }
+        }
+        return {
+          ok: true,
+          message: '已关闭',
+          receipt: { ...receipt, actions: [], statusText: '已关闭' },
+        }
+      },
+    )
+    appendSystemReceipt(receipt)
+    speakReminderSummary(receipt.summary)
+  }
+
+  const handleReminderMissedEvent = (payload: ReminderMissedPayload): void => {
+    if (payload.items.length === 0) {
+      return
+    }
+    const detailLines = payload.items
+      .slice(0, 5)
+      .map((item) => `${item.title}（${formatReminderTime(item.dueAt)}）`)
+    if (payload.items.length > 5) {
+      detailLines.push(`……还有 ${String(payload.items.length - 5)} 条`)
+    }
+    const receipt: LocalCommandReceipt = {
+      id: createMessageId('reminder-missed'),
+      kind: 'reminder_missed',
+      summary: `有 ${String(payload.items.length)} 条错过的提醒`,
+      detailLines,
+      tone: 'info',
+      undoable: false,
+      undone: false,
+      actions: [
+        { id: 'snooze_10m', label: '全部推迟 10 分钟' },
+        { id: 'dismiss', label: '全部关闭' },
+      ],
+    }
+    const runAll = async (mode: 'snooze' | 'dismiss'): Promise<ReceiptActionOutcome> => {
+      const bridge = window.electronAPI
+      if (bridge === undefined) {
+        return { ok: false, message: '无法与主进程通信，请稍后重试。' }
+      }
+      const snoozedUntil = Date.now() + 10 * 60_000
+      let failed = 0
+      for (const item of payload.items) {
+        try {
+          const result =
+            mode === 'snooze'
+              ? await bridge.dbOperation('snooze_reminder', { id: item.id, snoozedUntil })
+              : await bridge.dbOperation('delete_reminder', { id: item.id })
+          if (!result.ok) {
+            failed += 1
+          }
+        } catch {
+          failed += 1
+        }
+      }
+      if (failed > 0) {
+        return { ok: false, message: `有 ${String(failed)} 条处理失败，请稍后重试。` }
+      }
+      const statusText = mode === 'snooze' ? '已全部推迟 10 分钟' : '已全部关闭'
+      return {
+        ok: true,
+        message: statusText,
+        receipt: { ...receipt, actions: [], statusText },
+      }
+    }
+    receiptActionRegistryRef.current.set(`${receipt.id}:snooze_10m`, () => runAll('snooze'))
+    receiptActionRegistryRef.current.set(`${receipt.id}:dismiss`, () => runAll('dismiss'))
+    appendSystemReceipt(receipt)
+    speakReminderSummary(receipt.summary)
+  }
+
+  // 提醒事件订阅：preload 会缓存尚无订阅者时到达的事件，避免启动首屏丢失 missed
+  useEffect(() => {
+    const api = window.electronAPI?.reminders
+    if (api === undefined) {
+      return
+    }
+    const offTriggered = api.onTriggered((payload) => {
+      handleReminderTriggeredEvent(payload)
+    })
+    const offMissed = api.onMissed((payload) => {
+      handleReminderMissedEvent(payload)
+    })
+    return () => {
+      offTriggered()
+      offMissed()
+    }
+  }, [])
 
   const feedTts = (partial: string): void => {
     const state = useAppStore.getState()
@@ -963,6 +1178,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       abortRef.current = null
       activeAssistantRef.current = null
       undoRegistryRef.current.clear()
+      receiptActionRegistryRef.current.clear()
       if (commandToastTimerRef.current !== null) {
         window.clearTimeout(commandToastTimerRef.current)
         commandToastTimerRef.current = null
@@ -1001,6 +1217,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     handleBargeIn,
     stopGeneration,
     undoReceipt,
+    handleReceiptAction,
     commandToast,
     dismissCommandToast,
   }

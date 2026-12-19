@@ -72,6 +72,8 @@ export interface ChatAreaProps {
   onOpenSettings: () => void
   /** 本地命令回执卡片的“撤销”按钮 */
   onUndoReceipt: (receiptId: string) => void
+  /** 提醒回执的推迟/关闭等动作按钮 */
+  onReceiptAction: (receiptId: string, actionId: string) => void
 }
 
 const DISABLED_BUTTON_COLOR = 'rgba(126, 144, 166, 0.45)'
@@ -128,9 +130,11 @@ function findPreviousUserMessage(
 function ReceiptCard({
   receipt,
   onUndo,
+  onAction,
 }: {
   receipt: LocalCommandReceipt
   onUndo: (receiptId: string) => void
+  onAction: (receiptId: string, actionId: string) => void
 }): ReactElement {
   const Icon = receipt.tone === 'success' ? CheckCircle2 : receipt.tone === 'error' ? XCircle : Info
   const toneClass =
@@ -152,6 +156,25 @@ function ReceiptCard({
                 <p key={`${receipt.id}-detail-${String(lineIndex)}`} className="break-words">
                   {line}
                 </p>
+              ))}
+            </div>
+          ) : null}
+          {receipt.statusText !== undefined ? (
+            <p className="text-[10px] font-medium text-ink-soft">{receipt.statusText}</p>
+          ) : null}
+          {receipt.actions !== undefined && receipt.actions.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {receipt.actions.map((action) => (
+                <button
+                  key={action.id}
+                  type="button"
+                  onClick={() => {
+                    onAction(receipt.id, action.id)
+                  }}
+                  className="rounded-md border border-white/70 bg-white/85 px-2 py-1 text-[10px] font-medium text-ink-soft transition-colors hover:bg-white"
+                >
+                  {action.label}
+                </button>
               ))}
             </div>
           ) : null}
@@ -201,6 +224,7 @@ export default function ChatArea({
   onStopGeneration,
   onOpenSettings,
   onUndoReceipt,
+  onReceiptAction,
 }: ChatAreaProps): ReactElement {
   // 主题色只订阅 layout 分块，避免 ai / model 变化导致对话区重渲染
   const themeColor = useAppStore((state) => state.layout.themeColor)
@@ -313,7 +337,11 @@ export default function ChatArea({
                   className="flex justify-start"
                 >
                   <div className="max-w-[86%]">
-                    <ReceiptCard receipt={message.receipt} onUndo={onUndoReceipt} />
+                    <ReceiptCard
+                      receipt={message.receipt}
+                      onUndo={onUndoReceipt}
+                      onAction={onReceiptAction}
+                    />
                   </div>
                 </motion.div>
               )

@@ -1,4 +1,5 @@
 import {
+  Bell,
   Bot,
   Cloud,
   Info,
@@ -27,6 +28,7 @@ export type SettingsTabId =
   | 'voice'
   | 'environment'
   | 'services'
+  | 'reminders'
   | 'lan'
   | 'plugins'
   | 'about'
@@ -72,7 +74,7 @@ export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
   {
     id: 'system',
     label: '系统与生态',
-    items: ['services', 'lan', 'plugins'],
+    items: ['services', 'reminders', 'lan', 'plugins'],
   },
   {
     id: 'about',
@@ -293,6 +295,25 @@ export const SETTINGS_CATEGORIES: Record<SettingsTabId, SettingsCategoryMeta> = 
         id: 'services-smtp',
         label: 'SMTP 邮件',
         keywords: ['SMTP', '邮件', '邮箱', '发信', '授权码', '收件人'],
+      },
+    ],
+  },
+  reminders: {
+    id: 'reminders',
+    label: '提醒',
+    description: '查看待提醒与已推迟提醒，支持推迟、删除并展示数据库迁移状态',
+    icon: Bell,
+    keywords: ['提醒', '闹钟', '待办', '推迟', 'snooze', 'reminder', '到点', '错过', '数据库'],
+    fields: [
+      {
+        id: 'reminder-db-status',
+        label: '数据库状态',
+        keywords: ['数据库', 'DB', '迁移', '备份', 'SQLite', '降级', 'schema'],
+      },
+      {
+        id: 'reminder-list',
+        label: '提醒列表',
+        keywords: ['提醒列表', '待提醒', '已推迟', '已提醒', '删除', '推迟'],
       },
     ],
   },

@@ -56,6 +56,7 @@ const SECTION_COMPONENTS: Record<SettingsTabId, LazyExoticComponent<SettingsComp
   voice: lazy(() => import('@/components/VoiceSection')),
   environment: lazy(() => import('@/components/EnvironmentSection')),
   services: lazy(() => import('@/components/ServicesSection')),
+  reminders: lazy(() => import('@/components/RemindersSection')),
   lan: lazy(() => import('@/components/LanRemoteSection')),
   plugins: lazy(() => import('@/components/PluginSection')),
   about: lazy(() => import('@/components/AboutSection')),

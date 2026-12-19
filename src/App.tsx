@@ -121,6 +121,7 @@ export default function App(): ReactElement {
     handleBargeIn,
     stopGeneration,
     undoReceipt,
+    handleReceiptAction,
     commandToast,
     dismissCommandToast,
     handleLive2DInteraction,
@@ -413,6 +414,9 @@ export default function App(): ReactElement {
           }}
           onUndoReceipt={(receiptId) => {
             void undoReceipt(receiptId)
+          }}
+          onReceiptAction={(receiptId, actionId) => {
+            void handleReceiptAction(receiptId, actionId)
           }}
         />
       </section>

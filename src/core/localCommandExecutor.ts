@@ -41,7 +41,17 @@ export interface LocalCommandEnvironment {
   applyExpenseSideEffects?: (record: ExpenseSideEffectRecord) => void | Promise<void>
 }
 
-export type LocalCommandReceiptKind = LocalCommandKind | 'confirmation' | 'failure'
+export type LocalCommandReceiptKind =
+  | LocalCommandKind
+  | 'confirmation'
+  | 'failure'
+  | 'reminder_triggered'
+  | 'reminder_missed'
+
+export interface CommandReceiptAction {
+  id: string
+  label: string
+}
 
 export interface LocalCommandReceipt {
   id: string
@@ -51,6 +61,17 @@ export interface LocalCommandReceipt {
   tone: 'success' | 'info' | 'error'
   undoable: boolean
   undone: boolean
+  /** 提醒事件等非撤销动作按钮；可序列化，只保存 handler 的 id */
+  actions?: CommandReceiptAction[]
+  /** 提醒被推迟/关闭后的结果状态 */
+  statusText?: string
+}
+
+/** 回执按钮 handler 返回值；成功后可原地替换回执快照 */
+export interface ReceiptActionOutcome {
+  ok: boolean
+  message?: string
+  receipt?: LocalCommandReceipt
 }
 
 export interface CommandUndoResult {
