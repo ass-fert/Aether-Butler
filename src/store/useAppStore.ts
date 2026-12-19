@@ -1132,7 +1132,7 @@ function withActiveCharacterPatch(
  * mergeLayout 本身也能兜底处理旧结构，但 migrate 的职责是把「版本差异」
  * 显式收口一次；这样以后继续演进时，merge 只需要关心字段校验。
  */
-function migratePersistedState(
+export function migratePersistedState(
   persistedState: unknown,
   version: number,
 ): PersistedAppState {
