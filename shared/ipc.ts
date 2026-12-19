@@ -14,6 +14,7 @@ export const IPC_CHANNELS = {
   smtpSetConfig: 'smtp:set-config',
   mailSend: 'mail:send',
   dbOperation: 'db:operation',
+  dbStatus: 'db:status',
   dialogSelectMedia: 'dialog:select-media',
   expensesByCategory: 'db:expenses-by-category',
   expensesTrend: 'db:recent-expenses-trend',
@@ -156,6 +157,14 @@ export interface IpcResult {
   ok: boolean
   data?: unknown
   error?: string
+}
+
+/** 本地数据库运行状态（Batch C：迁移失败时降级为不可用并提示用户） */
+export interface DbStatus {
+  ok: boolean
+  schemaVersion: number
+  /** 用户可读说明；不可用时包含“重启应用可重试迁移” */
+  message: string
 }
 
 /**
@@ -718,6 +727,9 @@ export interface ButlerApi {
   sendMail: (payload: MailSendPayload) => Promise<MailResult>
 
   dbOperation: (action: DbAction, data: DbPayload) => Promise<IpcResult>
+
+  /** 本地数据库状态；设置页与启动降级提示使用 */
+  dbStatus: () => Promise<DbStatus>
 
   /** 指定月份 YYYY-MM 的分类支出汇总（按金额降序） */
   getExpensesByCategory: (month: string) => Promise<CategoryExpenseTotal[]>

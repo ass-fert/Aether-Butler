@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import { IPC_CHANNELS } from '../shared/ipc'
 import type {
   DbAction,
+  DbStatus,
   IpcResult,
   MailResult,
   MediaSelection,
@@ -13,7 +14,12 @@ import type {
   SmtpConfig,
   WeatherResult,
 } from '../shared/ipc'
-import { runDbOperation, getExpensesByCategory, getRecentExpensesTrend } from './db'
+import {
+  getDatabaseStatus,
+  getExpensesByCategory,
+  getRecentExpensesTrend,
+  runDbOperation,
+} from './db'
 import { selectMediaFile } from './media'
 import { describeModel, importModelArchive, listModels } from './modelLibrary'
 import { fetchWeather } from './weatherService'
@@ -252,6 +258,8 @@ export function registerIpcHandlers(): void {
       return runDbOperation(action, payload)
     },
   )
+
+  ipcMain.handle(IPC_CHANNELS.dbStatus, (): DbStatus => getDatabaseStatus())
 
   // ---- 财务图表统计（只读） ----
   ipcMain.handle(

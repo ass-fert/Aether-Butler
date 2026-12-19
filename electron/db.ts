@@ -5,8 +5,10 @@ import type {
   CategoryExpenseTotal,
   DailyExpenseTotal,
   DbAction,
+  DbStatus,
   IpcResult,
 } from '../shared/ipc'
+import { migrateDatabase } from './dbMigrations'
 
 /**
  * 本地数据库（Sprint 6.3）。
@@ -24,6 +26,15 @@ const DB_FILE_NAME = 'butler.db'
 type SqliteDatabase = Database.Database
 
 let db: SqliteDatabase | null = null
+
+/** 数据库运行状态：迁移/打开失败时保持不可用，但不阻塞应用其它功能 */
+let databaseStatus: DbStatus = {
+  ok: false,
+  schemaVersion: 0,
+  message: '数据库尚未初始化。',
+}
+
+const DB_BACKUP_DIR_NAME = 'backups'
 
 /** 记一笔账 */
 export interface ExpenseInput {
@@ -76,56 +87,69 @@ export function getLocalDateString(date: Date = new Date()): string {
 
 function requireDb(): SqliteDatabase {
   if (db === null) {
-    throw new Error('[db] 数据库尚未初始化，请先调用 initDatabase()')
+    throw new Error(
+      databaseStatus.ok
+        ? '[db] 数据库尚未初始化，请先调用 initDatabase()'
+        : databaseStatus.message,
+    )
   }
   return db
 }
 
-/** 打开数据库并建表；重复调用安全 */
-export function initDatabase(): void {
+export function getDatabaseStatus(): DbStatus {
+  return { ...databaseStatus }
+}
+
+/** 打开数据库并安全迁移 schema；重复调用安全 */
+export async function initDatabase(): Promise<void> {
   if (db !== null) {
     return
   }
 
   const dbPath = path.join(app.getPath('userData'), DB_FILE_NAME)
+  const backupDir = path.join(app.getPath('userData'), DB_BACKUP_DIR_NAME)
+  let opened: SqliteDatabase | null = null
 
   try {
-    const opened = new Database(dbPath)
+    opened = new Database(dbPath)
     // WAL 让读写不互相阻塞；桌面端并发很低，但这点开销换来的稳定性值得
     opened.pragma('journal_mode = WAL')
     opened.pragma('foreign_keys = ON')
 
-    opened.exec(`
-      CREATE TABLE IF NOT EXISTS expenses (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        amount REAL NOT NULL,
-        category TEXT NOT NULL DEFAULT '其他',
-        desc TEXT NOT NULL DEFAULT '',
-        date TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS tasks (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        title TEXT NOT NULL,
-        startTime TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'pending',
-        created_at INTEGER NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date);
-      CREATE INDEX IF NOT EXISTS idx_tasks_start ON tasks(startTime);
-    `)
+    const migration = await migrateDatabase(opened, { backupDir })
+    if (migration.backupPath !== null) {
+      console.info('[db] 迁移前备份已生成:', migration.backupPath)
+    }
+    if (migration.fromVersion !== migration.toVersion) {
+      console.info(
+        `[db] 数据库 schema 已迁移：v${String(migration.fromVersion)} → v${String(migration.toVersion)}`,
+      )
+    }
 
     db = opened
+    databaseStatus = {
+      ok: true,
+      schemaVersion: migration.toVersion,
+      message: `数据库正常（schema v${String(migration.toVersion)}）。`,
+    }
     console.info('[db] 已打开数据库:', dbPath)
-    // 打包后排查原生模块问题就靠这一行：ABI 对不上或 asar 没解包时，这里能立刻看出来
     console.info(
       `[db] better-sqlite3 运行环境：ABI=${process.versions.modules}, asar=${__dirname.includes('app.asar') ? 'yes' : 'no'}`,
     )
   } catch (error: unknown) {
-    console.error('[db] 打开数据库失败:', toMessage(error))
-    throw new Error(`数据库初始化失败：${toMessage(error)}`)
+    if (opened !== null) {
+      try {
+        opened.close()
+      } catch (closeError: unknown) {
+        console.error('[db] 迁移失败后关闭数据库失败:', toMessage(closeError))
+      }
+    }
+    db = null
+    const reason = toMessage(error)
+    const message = `数据库初始化失败：${reason}；重启应用可重试迁移。`
+    databaseStatus = { ok: false, schemaVersion: 0, message }
+    console.error('[db] 打开/迁移数据库失败:', reason)
+    throw new Error(message)
   }
 }
 

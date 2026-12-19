@@ -26,6 +26,7 @@ import {
   type CategoryExpenseTotal,
   type DailyExpenseTotal,
   type DbAction,
+  type DbStatus,
   type HeartbeatSyncPayload,
   type HeartbeatTrigger,
   type HeartbeatTriggerType,
@@ -1271,6 +1272,31 @@ const api = {
       return normalizeResult(raw)
     } catch (error: unknown) {
       return { ok: false, error: toMessage(error) }
+    }
+  },
+
+  dbStatus: async (): Promise<DbStatus> => {
+    try {
+      const raw: unknown = await ipcRenderer.invoke(IPC_CHANNELS.dbStatus)
+      if (!isRecord(raw)) {
+        return { ok: false, schemaVersion: 0, message: '无法读取数据库状态。' }
+      }
+      const schemaVersion = raw['schemaVersion']
+      const message = raw['message']
+      return {
+        ok: raw['ok'] === true,
+        schemaVersion:
+          typeof schemaVersion === 'number' && Number.isInteger(schemaVersion) && schemaVersion >= 0
+            ? schemaVersion
+            : 0,
+        message: typeof message === 'string' ? message.slice(0, 500) : '',
+      }
+    } catch (error: unknown) {
+      return {
+        ok: false,
+        schemaVersion: 0,
+        message: `无法读取数据库状态：${toMessage(error)}`,
+      }
     }
   },
 

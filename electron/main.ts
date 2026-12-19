@@ -1,5 +1,5 @@
 import * as path from 'node:path'
-import { app, BrowserWindow, powerMonitor } from 'electron'
+import { app, BrowserWindow, dialog, powerMonitor } from 'electron'
 import { MQTT_STATUS_CHANNEL, type MqttStatus } from '../shared/ipc'
 import { APP_ORIGIN, registerAppProtocol, registerAppScheme } from './appProtocol'
 import { disposeAiClients } from './aiClient'
@@ -211,6 +211,7 @@ function stopIdleWatch(): void {
 
 async function bootstrap(): Promise<void> {
   await app.whenReady()
+  let databaseInitError: string | null = null
 
   /**
    * 协议在开发模式也要注册：
@@ -246,10 +247,11 @@ async function bootstrap(): Promise<void> {
   // 数据库在 IPC 注册之后、窗口创建之前初始化：
   // 这样第一个 db:operation 到来时表已经建好
   try {
-    initDatabase()
+    await initDatabase()
   } catch (error: unknown) {
     // 数据库挂了不该让整个应用起不来：记账相关操作会在运行时返回错误
-    console.error('[main] 数据库初始化失败:', error instanceof Error ? error.message : String(error))
+    databaseInitError = error instanceof Error ? error.message : String(error)
+    console.error('[main] 数据库初始化失败:', databaseInitError)
   }
 
   // MQTT 状态广播：主进程不直接持有窗口引用，靠这个回调推给所有窗口
@@ -262,6 +264,15 @@ async function bootstrap(): Promise<void> {
   })
 
   mainWindow = createMainWindow()
+  if (databaseInitError !== null) {
+    // 不 await：错误对话框不能阻塞主进程继续启动；聊天/静默/专注等不依赖 DB 的能力保持可用
+    void dialog.showMessageBox(mainWindow, {
+      type: 'error',
+      title: '数据库不可用',
+      message: '本地数据库初始化失败，应用已降级运行。',
+      detail: `${databaseInitError}\n\n聊天、静默与专注仍可使用；记账、待办与提醒不可用。`,
+    })
+  }
   startIdleWatch()
 
   // 自动更新：IPC 已在 registerIpcHandlers 里注册，这里开启后台检查与事件监听。
