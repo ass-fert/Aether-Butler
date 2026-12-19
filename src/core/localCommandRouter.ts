@@ -51,6 +51,8 @@ export interface LocalCommandContext {
 interface LocalCommandBase {
   rawText: string
   source?: LocalCommandSource
+  /** 解析时的当前角色名，用于生成角色化确认句（空名时缺省） */
+  characterName?: string
   /** 命中句式但参数缺失/越界：executor 只出确认回执，不写入 */
   requiresConfirmation?: boolean
 }
@@ -91,9 +93,13 @@ function normalizeTextPart(value: string): string {
 }
 
 function createBase(rawText: string, context: LocalCommandContext): LocalCommandBase {
+  const characterName = context.characterName?.trim()
   return {
     rawText,
     ...(context.source === undefined ? {} : { source: context.source }),
+    ...(characterName === undefined || characterName.length === 0
+      ? {}
+      : { characterName: Array.from(characterName).slice(0, 40).join('') }),
   }
 }
 
