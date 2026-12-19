@@ -63,6 +63,7 @@
 - 🧩 **Trusted local plugins** — drop a `.js` / `.cjs` into `userData/plugins` to hook `onUserInput`, `onAIResponse`, and `onActionTriggered`. Plugins run in a restricted `vm` context with `fetch`, logging, and an `emit()` event bus — no `require`, no `process`. Enable/disable state is stored per filename in `userData/plugins-state.json`; plugin timers are cleaned on disable, reload, and quit.
 - 📱 **LAN phone companion** — turn on the local server and scan the QR code. Your phone becomes a chat input, media remote, and motion panel; the same 6-digit token guards the WebSocket upgrade with a hard 403.
 - 🎛️ **System-aware body** — Windows SMTC media controls, BPM / microphone-driven rhythm, MediaPipe hand gestures, camera gaze, and a proactive heartbeat that lets her start the conversation when you've been quiet.
+- 🚀 **Entry points with a governor** — a read-only today panel, a global `Alt+Space` quick-input bar, tray/close-to-tray/start-at-login controls, and a single ProactivityGovernor for quiet hours, silent/focus/fullscreen suppression, consecutive-ignore downgrade, and daily caps.
 
 <details>
 <summary>🇨🇳 中文说明</summary>
@@ -78,6 +79,7 @@
 - 🧩 **本地插件**：把 `.js` / `.cjs` 放进 `userData/plugins`，即可挂 `onUserInput` / `onAIResponse` / `onActionTriggered`；插件在受限 `vm` 上下文里运行，只有 `fetch`、日志与 `emit()`，没有 `require` / `process`。启用/禁用状态按文件名保存在 `userData/plugins-state.json`；禁用、重载和退出时会清理插件定时器。
 - 📱 **手机遥控**：打开局域网服务器扫码即可把手机变成聊天输入、媒体遥控和动作面板；6 位 Token 校验 WebSocket 握手，错误直接 403。
 - 🎛️ **系统感知身体**：Windows SMTC 媒体控制、麦克风 BPM 律动、MediaPipe 手势、摄像头视线跟随，以及在你安静太久时主动开口的心跳问候。
+- 🚀 **高频入口与主动治理**：只读今日面板、全局 `Alt+Space` 快捷输入、托盘/关闭到托盘/开机自启，以及统一的 ProactivityGovernor（勿扰、静默、专注、全屏、连续忽略降频、每日上限）。
 
 </details>
 
@@ -241,6 +243,17 @@ report `5 model files (whisper)` → press the mic button.
 - `voice\sdk\` 是 SDK 的状态目录（注册表 / 日志 / 安全存储），不要往里塞模型。
 
 </details>
+
+## 🧭 Batch F: 高频入口与主动治理 · Known limitations
+
+Batch F adds the today panel, the global quick-input bar, tray/close-to-tray/start-at-login, the focus UI, and the main-process ProactivityGovernor. The following limits are intentional and documented:
+
+- **Fullscreen detection** is Windows-first: the existing media PowerShell poll also calls `SHQueryUserNotificationState` about every 30 seconds. Non-Windows, PowerShell failure, or a stale probe falls back to an Electron approximation (`degraded=true`), which can miss borderless fullscreen apps and can false-positive when the taskbar auto-hides. A degraded probe never causes the governor to block all proactive behavior.
+- **Meeting/call auto-suppression is not implemented**; there is no reliable non-intrusive system signal in the current capability set. Use quiet hours or silent mode manually.
+- **Governor runtime counters** (daily cap counts, consecutive-ignore streak, pause deadline) are process-local and reset on application restart. `lastProactiveGreetingAt` is persisted for the two-hour cooldown and UI display; daily counts still reset at local midnight.
+- **Focus UI state** is renderer-memory only. There is no new `focus:get-state` query; after a renderer refresh/hot reload while the main-process focus timer is still active, the panel can briefly show “not focusing” until `focus:ended` arrives. The main timer, notification, and end callback remain active.
+- **Quick-input form** is a main-window overlay (not a separate BrowserWindow) so receipts and undo stay in the existing chat pipeline. If the text does not match a local command it replaces the main chat draft and focuses the input; it is never sent to the LLM automatically.
+- **Tray icon**: small `16×16` and `32×32` Sparkles-style PNGs live at `public/assets/tray.png` and `public/assets/tray@2x.png`. If the assets are missing, desktop integration falls back to the executable's current icon and logs a warning.
 
 ## 🗺️ Roadmap
 
