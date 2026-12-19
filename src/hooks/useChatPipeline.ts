@@ -17,6 +17,7 @@ import {
 } from '@/core/eventBus'
 import { buildFinancePromptLine } from '@/core/financeService'
 import { isTtsSupported, ttsService } from '@/core/ttsService'
+import { wrapUntrustedData, type UntrustedSource } from '@/core/untrustedData'
 import { useVoiceEngine } from '@/core/useVoiceEngine'
 import { useAppStore } from '@/store/useAppStore'
 
@@ -141,9 +142,13 @@ export interface ChatPipeline {
   addSystemMessage: (content: string) => void
   appendAssistantMessage: (text: string, speakMode?: AssistantSpeakMode) => void
   handleLive2DInteraction: (dialogue: string) => void
-  submitUserInput: (rawText: string, source: 'text' | 'voice') => Promise<void>
-  runConversation: (rawText: string) => void
-  handleSendMessage: (text: string) => void
+  submitUserInput: (
+    rawText: string,
+    source: 'text' | 'voice',
+    provenance?: UntrustedSource,
+  ) => Promise<void>
+  runConversation: (rawText: string, provenance?: UntrustedSource) => void
+  handleSendMessage: (text: string, provenance?: UntrustedSource) => void
   handleToggleVoice: () => void
   handleOpenVoiceModelDir: () => void
   handleBargeIn: () => void
@@ -234,6 +239,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         await dispatchAction(
           { text: '', action: { type: action.type, payload: action.payload ?? {} } },
           addSystemMessage,
+          { source: 'plugin' },
         )
       }
       if (result.errors.length > 0) {
@@ -309,7 +315,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     ttsService.speak(pending, handleTtsDrained)
   }
 
-  const runConversation = (rawText: string): void => {
+  const runConversation = (rawText: string, provenance?: UntrustedSource): void => {
     const trimmed = rawText.trim()
     if (trimmed.length === 0) {
       return
@@ -332,13 +338,23 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       id: createMessageId('user'),
       role: 'user',
       content: trimmed,
+      ...(provenance === undefined ? {} : { untrustedSource: provenance }),
     }
     const assistantId = createMessageId('assistant')
     activeAssistantRef.current = { requestId, messageId: assistantId }
 
     const history: ChatMessage[] = messages
       .filter((message) => message.role !== 'system' && message.content.trim().length > 0)
-      .map((message) => ({ role: message.role, content: message.content }))
+      .map((message) => ({
+        role: message.role,
+        content:
+          message.role === 'user' && message.untrustedSource !== undefined
+            ? wrapUntrustedData(message.untrustedSource, message.content)
+            : message.content,
+      }))
+
+    const currentUserContent =
+      provenance === undefined ? trimmed : wrapUntrustedData(provenance, trimmed)
 
     setMessages((prev) => [
       ...prev,
@@ -362,7 +378,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         }
 
         const rawJson = await streamChat(
-          [...history, { role: 'user', content: trimmed }],
+          [...history, { role: 'user', content: currentUserContent }],
           (partial) => {
             if (requestSeqRef.current !== requestId) {
               return
@@ -465,6 +481,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
   const submitUserInput = async (
     rawText: string,
     source: 'text' | 'voice',
+    provenance?: UntrustedSource,
   ): Promise<void> => {
     const trimmed = rawText.trim()
     if (trimmed.length === 0 || dispatchInputGuardRef.current) {
@@ -483,9 +500,13 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
         addSystemMessage('⛔ 这条消息被本地插件拦截，未发送')
         return
       }
-      const effectiveText =
-        result.text !== null && result.text.trim().length > 0 ? result.text : trimmed
-      runConversation(effectiveText)
+      const pluginText =
+        result.text !== null && result.text.trim().length > 0 ? result.text : null
+      const effectiveText = pluginText ?? trimmed
+      // 插件改写了用户输入时，来源优先标记为 plugin；否则保留调用方传入的来源
+      const effectiveProvenance: UntrustedSource | undefined =
+        pluginText !== null && pluginText.trim() !== trimmed ? 'plugin' : provenance
+      runConversation(effectiveText, effectiveProvenance)
       if (result.errors.length > 0) {
         console.warn('[plugin] onUserInput 错误:', result.errors)
       }
@@ -668,7 +689,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
     void voiceEngine.startListening()
   }
 
-  const handleSendMessage = (text: string): void => {
+  const handleSendMessage = (text: string, provenance?: UntrustedSource): void => {
     if (isGenerating) {
       return
     }
@@ -679,7 +700,7 @@ export function useChatPipeline(options: ChatPipelineOptions = {}): ChatPipeline
       updateVoice({ state: 'listening', interim: '' })
     }
 
-    void submitUserInput(text, 'text')
+    void submitUserInput(text, 'text', provenance)
   }
 
   const handleBargeIn = useCallback((): void => {

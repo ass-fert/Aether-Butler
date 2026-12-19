@@ -8,6 +8,7 @@ import { applyUpdateEvent } from '@/core/updateStatus'
 import { useProactiveHeartbeat } from '@/core/useProactiveHeartbeat'
 import { stopAllLipSync } from '@/core/voiceService'
 import { importLegacyAiKeyIfAny, refreshAiKeyStatus } from '@/core/aiKeyService'
+import type { UntrustedSource } from '@/core/untrustedData'
 import { useWeather } from '@/hooks/useWeather'
 import { useAppStore } from '@/store/useAppStore'
 import type { BackgroundType } from '@/store/useAppStore'
@@ -31,7 +32,11 @@ export interface SystemIntegrationOptions {
   isGenerating: boolean
   addSystemMessage: (content: string) => void
   appendAssistantMessage: (text: string, speakMode?: AssistantSpeakMode) => void
-  submitUserInput: (text: string, source: 'text' | 'voice') => Promise<void>
+  submitUserInput: (
+    text: string,
+    source: 'text' | 'voice',
+    provenance?: UntrustedSource,
+  ) => Promise<void>
   backgroundType: BackgroundType
   backgroundImage: string
 }
@@ -251,7 +256,7 @@ export function useSystemIntegration(
 
     return bridge.onLanMessage((envelope: LanMessageEnvelope) => {
       if (envelope.message.type === 'chat') {
-        void submitUserInputRef.current(envelope.message.text, 'text')
+        void submitUserInputRef.current(envelope.message.text, 'text', 'lan')
         return
       }
       if (envelope.message.type === 'motion') {

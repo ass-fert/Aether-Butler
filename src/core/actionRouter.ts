@@ -21,6 +21,13 @@ import type { MailResult, MailSendPayload, MqttResult } from '../../shared/ipc'
 /** 动作映射缺失时的兜底组名。必须大写，理由见 Live2DCanvas 里的同名常量注释 */
 const MOTION_FALLBACK = 'Idle'
 
+export type ActionDispatchSource = 'ai' | 'plugin'
+
+export interface DispatchActionOptions {
+  /** 动作来源：AI 回复（默认）或插件返回；会随 onActionTriggered 事件与日志记录 */
+  source?: ActionDispatchSource
+}
+
 function toMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -439,7 +446,9 @@ async function handleDepositSaving(
 export async function dispatchAction(
   response: AIResponse,
   addMessage: (msg: string) => void,
+  options: DispatchActionOptions = {},
 ): Promise<void> {
+  const source: ActionDispatchSource = options.source ?? 'ai'
   // 1. 视觉：动作与表情互不阻塞，任何一个失败都不影响另一个
   await applyMotion(response.motion)
   await applyExpression(response.expression)
@@ -454,7 +463,12 @@ export async function dispatchAction(
       type: actionType,
       payload: action.payload ?? {},
       text: response.text,
+      source,
     })
+    if (source === 'plugin') {
+      // 记录来源即可：不记录 payload 与用户内容，避免日志泄漏
+      console.info('[action] 插件来源动作（已通过白名单）:', actionType)
+    }
   }
 
   switch (actionType) {

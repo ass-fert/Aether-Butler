@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useAppStore } from '@/store/useAppStore'
 import type { VoiceState } from '@/store/useAppStore'
+import type { UntrustedSource } from '@/core/untrustedData'
 import type { AiErrorCode } from '../../shared/ipc'
 
 /**
@@ -27,11 +28,13 @@ export interface Message {
   content: string
   error?: MessageError
   stopped?: boolean
+  /** 该条用户消息的来源；仅内存元数据，不持久化、不展示，进入 Prompt 时会被包裹 */
+  untrustedSource?: UntrustedSource
 }
 
 export interface ChatAreaProps {
   messages: Message[]
-  onSendMessage: (text: string) => void
+  onSendMessage: (text: string, provenance?: UntrustedSource) => void
   /** AI 正在回复：禁用输入与发送，并显示打字指示器（Sprint 4.4） */
   isGenerating?: boolean
   /** 连续语音是否开启 */
@@ -88,11 +91,19 @@ function formatErrorDetail(error: MessageError): string {
   return lines.join('\n')
 }
 
-function findPreviousUserText(messages: Message[], index: number): string | null {
+function findPreviousUserMessage(
+  messages: Message[],
+  index: number,
+): { text: string; provenance?: UntrustedSource } | null {
   for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
     const candidate = messages[cursor]
     if (candidate.role === 'user' && candidate.content.trim().length > 0) {
-      return candidate.content
+      return {
+        text: candidate.content,
+        ...(candidate.untrustedSource === undefined
+          ? {}
+          : { provenance: candidate.untrustedSource }),
+      }
     }
   }
   return null
@@ -126,6 +137,8 @@ export default function ChatArea({
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const copyTimerRef = useRef<number | null>(null)
+  /** 本轮输入是否发生过粘贴：用于给剪贴板内容加不可信来源标记 */
+  const clipboardPasteRef = useRef<boolean>(false)
 
   /**
    * 消息变化后滚到底部。
@@ -154,7 +167,11 @@ export default function ChatArea({
     if (!canSend) {
       return
     }
-    onSendMessage(trimmedText)
+    const provenance: UntrustedSource | undefined = clipboardPasteRef.current
+      ? 'clipboard'
+      : undefined
+    clipboardPasteRef.current = false
+    onSendMessage(trimmedText, provenance)
     setText('')
   }
 
@@ -235,8 +252,8 @@ export default function ChatArea({
             return null
           }
 
-          const retryText =
-            message.error === undefined ? null : findPreviousUserText(messages, index)
+          const retryTarget =
+            message.error === undefined ? null : findPreviousUserMessage(messages, index)
           const showBubble = isUser || message.content.length > 0
 
           return (
@@ -300,12 +317,12 @@ export default function ChatArea({
                           {ERROR_CODE_LABELS[message.error.code]}
                         </p>
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          {retryText !== null ? (
+                          {retryTarget !== null ? (
                             <button
                               type="button"
                               disabled={isGenerating}
                               onClick={() => {
-                                onSendMessage(retryText)
+                                onSendMessage(retryTarget.text, retryTarget.provenance)
                               }}
                               className={ERROR_BUTTON_CLASS}
                             >
@@ -434,6 +451,9 @@ export default function ChatArea({
             disabled={isGenerating}
             onChange={(event) => {
               setText(event.target.value)
+            }}
+            onPaste={() => {
+              clipboardPasteRef.current = true
             }}
             onKeyDown={handleKeyDown}
             placeholder={
