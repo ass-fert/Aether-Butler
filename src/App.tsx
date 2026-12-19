@@ -14,10 +14,12 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useRef,
   useState,
   type ReactElement,
 } from 'react'
 import ChatArea from '@/components/ChatArea'
+import type { ChatAreaHandle } from '@/components/ChatArea'
 import CharacterSwitcher from '@/components/CharacterSwitcher'
 import CommandToast from '@/components/CommandToast'
 import ConfettiOverlay from '@/components/ConfettiOverlay'
@@ -25,6 +27,8 @@ import ErrorBoundary from '@/components/ErrorBoundary'
 import Live2DCanvas from '@/components/Live2DCanvas'
 import MediaControlBar from '@/components/MediaControlBar'
 import ParticleOverlay from '@/components/ParticleOverlay'
+import QuickInputBar from '@/components/QuickInputBar'
+import TodayPanel from '@/components/TodayPanel'
 import WeatherSuggestionToast from '@/components/WeatherSuggestionToast'
 import { HAND_GESTURE_LABELS } from '@/core/gestureTypes'
 import { useChatPipeline } from '@/hooks/useChatPipeline'
@@ -120,6 +124,8 @@ export default function App(): ReactElement {
     handleOpenVoiceModelDir,
     handleBargeIn,
     stopGeneration,
+    cancelFocus,
+    submitQuickLocalCommand,
     undoReceipt,
     handleReceiptAction,
     commandToast,
@@ -153,6 +159,9 @@ export default function App(): ReactElement {
    */
   const [settingsMounted, setSettingsMounted] = useState<boolean>(false)
   const [expenseMounted, setExpenseMounted] = useState<boolean>(false)
+  const chatAreaRef = useRef<ChatAreaHandle | null>(null)
+  const [quickInputOpen, setQuickInputOpen] = useState<boolean>(false)
+  const [quickInputSeed, setQuickInputSeed] = useState<string>('')
 
   // 财务图表：首次打开才挂载懒加载组件（AI 的 show_expenses 也会把 open 置 true）
   useEffect(() => {
@@ -166,6 +175,33 @@ export default function App(): ReactElement {
     setSettingsOpen(false)
     setSettingsRequestedTab(null)
   }, [])
+
+  const handleOpenQuickInput = useCallback((seed: string): void => {
+    useAppStore.getState().markActiveInteraction()
+    setQuickInputSeed(seed)
+    setQuickInputOpen(true)
+  }, [])
+
+  const handleCloseQuickInput = useCallback((): void => {
+    setQuickInputOpen(false)
+  }, [])
+
+  const handleQuickSubmit = (text: string): void => {
+    setQuickInputOpen(false)
+    useAppStore.getState().markActiveInteraction()
+    const trimmed = text.trim()
+    if (trimmed.length === 0) {
+      return
+    }
+    // 让聊天流、回执或未命中写回的输入框立即可见，不被设置/财务弹层挡住。
+    handleCloseSettings()
+    setExpensePanelOpen(false)
+    void submitQuickLocalCommand(trimmed).then((handled) => {
+      if (!handled) {
+        chatAreaRef.current?.replaceDraftAndFocus(trimmed)
+      }
+    })
+  }
 
   /** 打开设置：先挂载懒加载组件，Suspense 会立即显示抽屉占位 */
   const handleOpenSettings = useCallback((requestedTab?: SettingsTabId): void => {
@@ -198,6 +234,17 @@ export default function App(): ReactElement {
   const handleCloseExpensePanel = useCallback((): void => {
     setExpensePanelOpen(false)
   }, [setExpensePanelOpen])
+
+  // 全局快捷键：主进程先显示/聚焦主窗口，再通知这里打开 overlay
+  useEffect(() => {
+    const bridge = window.electronAPI
+    if (bridge === undefined) {
+      return
+    }
+    return bridge.desktop.onQuickInputOpen(() => {
+      handleOpenQuickInput('')
+    })
+  }, [handleOpenQuickInput])
 
   return (
     <div className="relative flex h-screen w-screen overflow-hidden bg-transparent">
@@ -391,10 +438,22 @@ export default function App(): ReactElement {
           </button>
         </header>
 
+        <TodayPanel
+          themeColor={themeColor}
+          onOpenQuickInput={handleOpenQuickInput}
+          onRunLocalCommand={(text) => {
+            void submitQuickLocalCommand(text)
+          }}
+          onCancelFocus={() => {
+            void cancelFocus()
+          }}
+        />
+
         {/* 系统媒体控制条（Sprint 8.4）：无媒体/非 Windows 时组件自己返回 null */}
         <MediaControlBar />
 
         <ChatArea
+          ref={chatAreaRef}
           messages={messages}
           onSendMessage={handleSendMessage}
           isGenerating={isGenerating}
@@ -494,6 +553,14 @@ export default function App(): ReactElement {
           </div>
         </div>
       ) : null}
+
+      <QuickInputBar
+        open={quickInputOpen}
+        initialText={quickInputSeed}
+        themeColor={themeColor}
+        onClose={handleCloseQuickInput}
+        onSubmit={handleQuickSubmit}
+      />
     </div>
   )
 }

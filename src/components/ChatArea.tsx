@@ -11,7 +11,14 @@ import {
   XCircle,
 } from 'lucide-react'
 import { motion } from 'framer-motion'
-import { useEffect, useRef, useState } from 'react'
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react'
 import type { KeyboardEvent, ReactElement } from 'react'
 import { useAppStore } from '@/store/useAppStore'
 import type { VoiceState } from '@/store/useAppStore'
@@ -74,6 +81,11 @@ export interface ChatAreaProps {
   onUndoReceipt: (receiptId: string) => void
   /** 提醒回执的推迟/关闭等动作按钮 */
   onReceiptAction: (receiptId: string, actionId: string) => void
+}
+
+export interface ChatAreaHandle {
+  /** 用给定文本替换草稿并聚焦输入框；生成中则等生成结束后自动聚焦。 */
+  replaceDraftAndFocus: (text: string) => void
 }
 
 const DISABLED_BUTTON_COLOR = 'rgba(126, 144, 166, 0.45)'
@@ -209,7 +221,7 @@ function ReceiptCard({
  * 这仍然是一个「完全受控的哑组件」：不发请求、不存对话历史、不自己造消息。
  * 消息从 props 进来，发送意图从 onSendMessage 出去，生成状态由 isGenerating 决定。
  */
-export default function ChatArea({
+const ChatArea = forwardRef<ChatAreaHandle, ChatAreaProps>(function ChatArea({
   messages,
   onSendMessage,
   isGenerating = false,
@@ -225,13 +237,15 @@ export default function ChatArea({
   onOpenSettings,
   onUndoReceipt,
   onReceiptAction,
-}: ChatAreaProps): ReactElement {
+}: ChatAreaProps, ref): ReactElement {
   // 主题色只订阅 layout 分块，避免 ai / model 变化导致对话区重渲染
   const themeColor = useAppStore((state) => state.layout.themeColor)
 
   const [text, setText] = useState<string>('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const pendingFocusRef = useRef<boolean>(false)
   const copyTimerRef = useRef<number | null>(null)
   /** 本轮输入是否发生过粘贴：用于给剪贴板内容加不可信来源标记 */
   const clipboardPasteRef = useRef<boolean>(false)
@@ -255,6 +269,51 @@ export default function ChatArea({
       }
     }
   }, [])
+
+  const replaceDraftAndFocus = useCallback(
+    (next: string): void => {
+      setText(next)
+      clipboardPasteRef.current = false
+      pendingFocusRef.current = true
+      if (!isGenerating) {
+        pendingFocusRef.current = false
+        window.requestAnimationFrame(() => {
+          const input = textareaRef.current
+          if (input === null) {
+            return
+          }
+          input.focus()
+          input.setSelectionRange(next.length, next.length)
+        })
+      }
+    },
+    [isGenerating],
+  )
+
+  useImperativeHandle(
+    ref,
+    () => ({ replaceDraftAndFocus }),
+    [replaceDraftAndFocus],
+  )
+
+  // 生成期间输入框是 disabled；生成结束后处理快捷输入条留下的聚焦请求。
+  useEffect(() => {
+    if (isGenerating || !pendingFocusRef.current) {
+      return
+    }
+    pendingFocusRef.current = false
+    const timer = window.setTimeout(() => {
+      const input = textareaRef.current
+      if (input === null) {
+        return
+      }
+      input.focus()
+      input.setSelectionRange(input.value.length, input.value.length)
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+    }
+  }, [isGenerating])
 
   const trimmedText = text.trim()
   const canSend = !isGenerating && trimmedText.length > 0
@@ -561,6 +620,7 @@ export default function ChatArea({
 
         <div className="flex items-end gap-2.5">
           <textarea
+            ref={textareaRef}
             value={text}
             rows={1}
             disabled={isGenerating}
@@ -637,4 +697,6 @@ export default function ChatArea({
       </footer>
     </div>
   )
-}
+})
+
+export default ChatArea
