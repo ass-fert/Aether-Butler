@@ -4,6 +4,7 @@
 
 - `mobile/dist`：可被 PC 的 LAN 服务器托管，也可自行部署到 HTTPS 静态托管。
 - `mobile/android`：Batch J 的 Capacitor Android 原生壳，直接打包 `mobile/dist`，不重写聊天 / 连接 / 控制业务 UI。
+- 数据页（Batch I-4）：在“遥控 / 数据”页签中查看任务、提醒、最近记账与月度汇总，并可在中继下创建记账/待办/提醒。
 
 手机端不保存 AI API Key，不读取 PC 主进程 Key，不运行 AI / Live2D。
 
@@ -148,6 +149,61 @@ LAN Token 每次 PC 启动重新生成；PC 重启后需要重新扫码。PC 的
 中继消息复用 I-2 协议：入站 `chat.message` / `media.command` / `motion.command`，出站
 `chat.reply` / `chat.receipt` / `media.status`，`replyTo` 关联入站 `eventId`。服务器
 `message.route` 控制成功只表示已接收/排队，不会作为 AI 回复进入聊天流。
+Batch I-4 新增 capability `sync` 和 `sync.pull` / `sync.snapshot` / `sync.write` /
+`sync.receipt` / `sync.changed`；服务器仍只负责路由，不解析 payload。
+
+## 数据同步（Batch I-4）
+
+### 页面与范围
+
+- 手机端新增“遥控 / 数据”页签；数据页展示任务标题/类型/截止/状态/来源、提醒标题/时间/
+  状态/来源、记账的最近记录与月度分类汇总。
+- 数据同步**只走中继**；当前通道是 LAN 时，数据页只显示“需切换中继”，不展示列表和表单，
+  也不通过 LAN 发送同步帧。
+- I-4 是快照拉取 + 变更提示，不是 cursor 增量：不建 SQLite `sync_change_log`，不广播
+  tombstone，手机在收到 `sync.changed` 后按 domain 重新拉取完整快照。快照与 outbox 都只存
+  内存，刷新/重启后需要重新拉取；不写入 localStorage 或 IndexedDB。
+
+### 只读拉取
+
+- `sync.pull` 一次只请求一个 domain：任务、提醒各最多 50 条；记账最近记录默认 20 条、
+  最多 50 条，另附 PC 本地**当前月**的分类汇总。
+- 任务/提醒快照排除 PC 已软删除的记录；完成任务仍保留并显示 `completed`，避免“完成后
+  消失”与“删除后复活”混淆。
+- 月度汇总的月份由 PC 本地时区决定，手机不传 month；手机和 PC 处于不同时区且跨月末时，
+  两边看到的“本月”可能不同。
+- 超过 64 KiB 中继帧预算（payload 阈值 63 KiB）时 PC 返回 `too_large`，手机显示
+  “数据过多，请在 PC 端查看”。
+
+### 幂等写入与 outbox
+
+- 手机可写：`finance.add`、`task.add`、`reminder.add`；不做完成、编辑、删除。
+- `sync.write` 的 `eventId` 单独限制 ≤60 字符（手机 UUID 36 字符）；提醒 ID 由 PC 生成
+  `rem-${eventId}`（≤64 字符，不扩现有 80 字符上限）。
+- PC 在写库前检查内存幂等表（24 小时 / 500 条）：同 `eventId` 命中直接返回
+  `duplicate: true`，不写库、不广播、不追加系统回执；同 `eventId` 不同 payload 返回
+  `event_id_conflict`；非法输入返回 `invalid_input`；失败不缓存。
+- PC 重启/缓存淘汰后，任务和记账的重复 `eventId` 不再保证去重；提醒依靠确定性 ID 和
+  `ON CONFLICT DO NOTHING` 不重复、不复活。这是 I-4 已知限制。
+- 手机 outbox 只在内存，最多 100 条、严格 FIFO；断线时等待回执的项退回队列，重连按顺序
+  补发。`duplicate=true` 视为成功并移除；`invalid_input` / `event_id_conflict` 移除并提示
+  重新提交；`db_error` 保留并允许点击重试。应用重启后 outbox 丢失，属 I-4 已知限制。
+- 写命令校验：金额必须 >0、最多两位小数、≤999999；category ≤40、desc ≤200 字符；
+  date 必须是合法 `YYYY-MM-DD`；提醒标题按现有 DB 规则 ≤120 字符；任务标题按现有 DB
+  规则只要求非空。手机先校验，PC 再校验一次。
+
+### 刷新与 PC 回执
+
+- PC 本地 `dbOperation` 成功后广播 `sync.changed`（只含 domain 和 at）：expense 写删 →
+  finance；task 增/完成/重开/删/改 → task；reminder 增/删/推迟 → reminder。服务器广播
+  会排除发送方 PC。
+- 手机收到 `sync.changed` 后对同 domain 做 500ms 防抖再拉取；不同 domain 独立计时；数据页
+  不活跃时只标 dirty，切回时再拉。快照整体替换时保留滚动锚点，不跳回顶部。
+- 提醒调度器内部标记 `notified` 直接写库、不经过 IPC，I-4 不广播这条路径；手机需要刷新或
+  重连后看到 `notified`。
+- 手机写入成功后，PC 聊天流只追加一条 `sync:pc-receipt` 系统消息并刷新今日面板；不经过
+  `actionRouter`、AI 对话、TTS 或 AI 超支提醒；重复命中不追加。
+- 不做持久 outbox、持久 change log、tombstone 广播、完整会话历史；这些留待 v1.1。
 
 ## 连接策略
 
@@ -155,7 +211,8 @@ LAN Token 每次 PC 启动重新生成；PC 重启后需要重新扫码。PC 的
 - 已连接后的断线：1/2/4/8/16/30 秒退避，30 秒重复 5 次，最多 10 次；耗尽后离线，需手动重连。
 - 中继 4003（Token 撤销）直接进入错误态，不自动重试。
 - 同一时刻只有一条活跃 Transport；切换前等待旧连接关闭，并用 generation 丢弃迟到事件。
-- 未连接时发送返回失败，不追加用户消息、不显示假回复；不保存离线 outbox，不重放旧消息。
+- 聊天/媒体/动作未连接时发送返回失败，不追加用户消息、不显示假回复；I-4 数据页的写命令
+  另有内存 outbox（见“数据同步”），不重放聊天消息。
 - 切换通道保留消息列表，但 `replyTo` 只在同通道内匹配用户消息。
 
 ## 跨网静态部署
@@ -184,5 +241,7 @@ LAN Token 每次 PC 启动重新生成；PC 重启后需要重新扫码。PC 的
 - 非敏感设置（LAN/中继地址、PC 设备 ID）单独保存，不包含 Token。
 - 聊天与回执全部用 React 文本节点渲染，不使用 `dangerouslySetInnerHTML`；`index.html`
   带 CSP（`default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'`）。
+- I-4 同步快照、待发送 outbox 和回执提示只存在内存；不把任务、提醒或记账内容写入
+  localStorage / IndexedDB，也不写日志。
 - Service Worker（`public/sw.js`）只缓存静态 shell / 资源；不缓存 WebSocket、Token、聊天或 API
   数据，也不缓存带 query 的请求。它只在生产、安全上下文且浏览器支持时注册；Capacitor 壳中跳过。

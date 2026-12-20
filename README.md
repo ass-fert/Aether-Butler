@@ -80,6 +80,7 @@
 - 🧩 **本地插件**：把 `.js` / `.cjs` 放进 `userData/plugins`，即可挂 `onUserInput` / `onAIResponse` / `onActionTriggered`；插件在受限 `vm` 上下文里运行，只有 `fetch`、日志与 `emit()`，没有 `require` / `process`。启用/禁用状态按文件名保存在 `userData/plugins-state.json`；禁用、重载和退出时会清理插件定时器。
 - 📱 **手机遥控**：打开局域网服务器扫码即可把手机变成聊天输入、媒体遥控和动作面板；6 位 Token 校验 WebSocket 握手，错误直接 403。
 - 📡 **跨网中继**：通过自托管 `server/` 让手机在局域网外也能连接 PC；设备 Token 只存在主进程，回复按请求来源单播回手机。
+- 🔄 **跨端数据同步（I-4）**：手机中继数据页可查看 PC 的任务 / 提醒 / 最近记账，手机创建记账、待办、提醒走 `sync.*` 幂等写命令；离线时在内存 outbox 排队，重连按序补发。
 - 📲 **Android 原生壳**：Capacitor 包装 `mobile/dist`，接入本地通知、扫码、系统短信/时钟/日历、Android Keystore Token 与原生 WebSocket；不运行 AI / Live2D。
 - 🎛️ **系统感知身体**：Windows SMTC 媒体控制、麦克风 BPM 律动、MediaPipe 手势、摄像头视线跟随，以及在你安静太久时主动开口的心跳问候。
 - 🚀 **高频入口与主动治理**：只读今日面板、全局 `Alt+Space` 快捷输入、托盘/关闭到托盘/开机自启，以及统一的 ProactivityGovernor（勿扰、静默、专注、全屏、连续忽略降频、每日上限）。
@@ -411,9 +412,10 @@ autoConnect 关闭时保存 Token 后会提示“已保存，可点击测试并�
 - **中继源严格单播**：中继请求的最终 AI 回复与本地命令回执按 `deviceId + 入站 eventId`
   单播回发起手机；本地 PC 输入的 AI 回复仍走现有 LAN 广播，不镜像到中继。
 - I-2 不实现持久离线 outbox 与事件去重：未 `registered` 时回传直接失败，连接内待响应
-  请求在断开/退出时清空；手机离线的可靠排队与去重由后续 I-4 处理。
-- `finance.*` / `reminder.*` 中继信封目前只做无 UI 的 passthrough，I-2 不产生聊天流
-  系统消息、Toast、TTS 或数据库写入；I-4 再接。
+  请求在断开/退出时清空；I-4 只增加手机 **内存** outbox 与 PC **内存** 幂等，持久 outbox
+  和数据库级 change log 仍留 v1.1。
+- `finance.*` / `reminder.*` 中继信封在 I-2 只做无 UI 的 passthrough；I-4 的同步写入使用
+  新增的 `sync` capability 与 `sync.*` 消息，不改变这些旧 passthrough 行为。
 - Token 被服务器撤销（WebSocket close 4003）后进入错误态并提示在 server CLI 重新生成，
   不会自动重试；HTTP 401 同样不自动重试。
 - 诊断包中的中继配置只输出 `type/configured`，不输出 Token 或服务器地址值；健康详情里的
@@ -523,6 +525,45 @@ cd mobile/android
 
 手机端测试覆盖 NativeBridge 契约、权限状态机、Token 安全存储 mock、扫码解析、错误码映射、
 unsupported 降级、原生 WebSocket 适配器、原生面板与扫码配对 UI。
+
+## 🔄 Batch I-4: 任务 / 记账 / 提醒跨端同步
+
+手机端新增“遥控 / 数据”页签；数据页只在**中继**连接下拉取和写入，当前通道是 LAN 时只显示
+“需切换中继”。基础消息类型见 [shared/sync.ts](shared/sync.ts)，详细字段见
+[mobile/README.md](mobile/README.md)。
+
+- **只读快照**：`sync.pull` / `sync.snapshot`，一次拉取一个 domain。任务、提醒各最多
+  50 条；记账返回 PC 本地当前月汇总和最近记录（默认 20 条、最多 50 条）。软删除的
+  任务/提醒不进入快照，完成的任务保留 `completed` 状态；为 64 KiB 中继帧留出信封余量，
+  payload 阈值 63 KiB，超过即返回 `too_large`，手机显示“数据过多，请在 PC 端查看”。
+- **幂等写入**：`sync.write` 创建记账、待办、提醒；`eventId` 在写入侧单独限制为
+  **≤60 字符**（手机 UUID 36 字符）。PC 在 DB 写入前查内存幂等表（24 小时 / 500 条）；
+  命中返回 `duplicate: true`，不写库、不广播、不追加系统回执。同 `eventId` 不同 payload
+  返回 `event_id_conflict`；非法输入返回 `invalid_input`；失败不缓存。
+- **提醒 ID**：PC 用 `rem-${eventId}` 生成提醒 ID（≤64 字符，不扩现有 80 字符限制）；
+  同 ID 的软删除 tombstone 不会被 `add_reminder` 复活。
+- **重启边界**：PC 幂等表只在内存，PC 重启或缓存淘汰后，任务/记账的重复 `eventId` 不再
+  保证去重；提醒依靠确定性 ID 不重复、不复活。手机 outbox 也只在内存，应用重启丢失。
+- **手机 outbox**：只保存在内存，最多 100 条，严格 FIFO；断线时等待回执的项退回队列，
+  重连按顺序补发。`duplicate=true` 视为成功并移除；`invalid_input` / `event_id_conflict`
+  移除并提示重新提交；`db_error` 保留并允许点击重试。应用重启丢失，属 I-4 已知限制。
+- **变更刷新**：PC 本地 `dbOperation` 成功后广播 `sync.changed`（只含 domain 和 at，不含
+  实体内容或删除标记）；手机同 domain 500ms 防抖后拉取，不同 domain 独立计时；数据页
+  不活跃时只标 dirty，切回再拉。快照整体替换时保留滚动锚点。
+- **PC 聊天回执**：手机写入成功后，PC 聊天流仅追加 `sync:pc-receipt` 系统消息并刷新
+  今日面板；不经过 `actionRouter`、AI 对话、TTS 或超支提醒。重复命中不追加。
+- **PC 本地写入映射**：`add_expense` / `delete_expense` → finance；`add_task` /
+  `complete_task` / `reopen_task` / `delete_task` / `update_task` → task；`add_reminder` /
+  `delete_reminder` / `snooze_reminder` → reminder。提醒调度器内部 `notified` 直接写库、
+  不经过 IPC，手机需刷新或重连后看到该状态。
+- **输入校验**：记账金额必须 >0、最多两位小数、≤999999；category ≤40、desc ≤200 字符；
+  date 必须是合法 `YYYY-MM-DD`。提醒标题按现有 DB 规则 ≤120 字符；任务标题按现有 DB
+  规则只要求非空（无额外上限）。手机与 PC 都使用同一套校验。
+- **时区**：月度汇总的月份由 **PC 本地时区**决定，手机不传 month；跨时区月末时手机和 PC
+  可能处于不同自然月，README 已记录该已知差异。
+- **不做**：cursor / 持久 change log / tombstone 广播、完整会话历史、PC 远程调用手机原生
+  能力、持久 offline outbox。`server/`、DB schema、PERSIST_VERSION、I-2 服务器路由、
+  Batch A–J 核心逻辑、AI 动作/JSON 与诊断脱敏均未修改。
 
 ## 🗺️ Roadmap
 
