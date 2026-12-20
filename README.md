@@ -80,6 +80,7 @@
 - 🧩 **本地插件**：把 `.js` / `.cjs` 放进 `userData/plugins`，即可挂 `onUserInput` / `onAIResponse` / `onActionTriggered`；插件在受限 `vm` 上下文里运行，只有 `fetch`、日志与 `emit()`，没有 `require` / `process`。启用/禁用状态按文件名保存在 `userData/plugins-state.json`；禁用、重载和退出时会清理插件定时器。
 - 📱 **手机遥控**：打开局域网服务器扫码即可把手机变成聊天输入、媒体遥控和动作面板；6 位 Token 校验 WebSocket 握手，错误直接 403。
 - 📡 **跨网中继**：通过自托管 `server/` 让手机在局域网外也能连接 PC；设备 Token 只存在主进程，回复按请求来源单播回手机。
+- 📲 **Android 原生壳**：Capacitor 包装 `mobile/dist`，接入本地通知、扫码、系统短信/时钟/日历、Android Keystore Token 与原生 WebSocket；不运行 AI / Live2D。
 - 🎛️ **系统感知身体**：Windows SMTC 媒体控制、麦克风 BPM 律动、MediaPipe 手势、摄像头视线跟随，以及在你安静太久时主动开口的心跳问候。
 - 🚀 **高频入口与主动治理**：只读今日面板、全局 `Alt+Space` 快捷输入、托盘/关闭到托盘/开机自启，以及统一的 ProactivityGovernor（勿扰、静默、专注、全屏、连续忽略降频、每日上限）。
 
@@ -442,7 +443,8 @@ job 保持不变。
   `/ws?token=`、6 位 Token、二维码 URL 与 Batch B 协议不变。
 - **跨网静态页**：把 `mobile/dist` 自行部署到 HTTPS 静态托管，手机端配置 `wss://` 中继地址。
   `server/` 在 I-3 不增加静态挂载，只提供 `/ws` 与 `/health`。
-- **Capacitor**：后续 Batch J 只打包 `mobile/dist`；TokenStore 抽象预留原生安全存储替换点。
+- **Capacitor**：Android 原生壳在 Batch J 实现，见下一节；TokenStore 抽象已提供 Android
+  Keystore 实现。
 - **桌面打包**：打包前先运行 `npm --prefix mobile ci && npm --prefix mobile run build`；
   `electron-builder.json` 已包含 `mobile/dist/**/*`，未构建时 LAN 自动回退旧页。
 
@@ -466,6 +468,61 @@ job 保持不变。
 - `npm --prefix mobile ci && npm --prefix mobile test` 覆盖传输选择/切换、replyTo 映射、
   Token 存储与清理、无 API Key、无重复发送与离线保护；`npm --prefix mobile run build` 构建
   `mobile/dist`。CI 新增 `mobile-tests` job。
+
+## 📲 Batch J: Capacitor Android 原生壳
+
+Android 壳位于 `mobile/android`，使用 Capacitor 9.2.0 包装 `mobile/dist`，appId
+`com.aibutler.mobile`，appName「AI 管家」。现有聊天 / 连接 / 控制业务 UI 不重写，仅增加
+可折叠的“Android 原生能力”入口和“扫码连接 PC”按钮。详细说明见
+[mobile/README.md](mobile/README.md)。
+
+### 范围与原生能力
+
+- **只做手机本地 Native Bridge**：本地通知、扫码、系统短信 / 时钟 / 日历；**Batch J 不做
+  PC AI 远程调用**。远程调用留待 v1.1，且必须带 PC 确认机制。
+- **安全模式**：短信 / 日历打开对应系统应用并预填内容，由用户在系统界面确认；闹钟优先尝试
+  预填系统闹钟，但因不申请 `com.android.alarm.permission.SET_ALARM`，权限受限时回退为打开
+  系统时钟的闹钟列表，由用户手动设置。原生结果区分 `completed` 与 `opened_system_ui`。
+- **扫码配对**：`scanQr` 只返回原始文本；Web 层校验 LAN 地址与 6 位数字 Token 后才保存，
+  非法配对 URL 不保存、不连接，不写完整 URL / Token 日志。
+- **面板**：展示每个能力的 `supported` / `mode` / `permission`；权限拒绝给出可读提示和
+  “去系统设置”入口，不崩溃。
+- **权限最小化**：`AndroidManifest.xml` 只声明 `INTERNET`、`CAMERA`、
+  `POST_NOTIFICATIONS`；短信 / 时钟 / 日历使用 `<queries>` 声明的系统 Intent，不申请
+  `SEND_SMS`、`READ_SMS`、`READ_CALENDAR`、`WRITE_CALENDAR` 或
+  `SCHEDULE_EXACT_ALARM` / `USE_EXACT_ALARM`。
+
+### Token、通知与 LAN 传输
+
+- **Token**：Android 壳使用 Android Keystore AES-GCM 加密，只保存 `lan` / `relay` 两个
+  固定类型，不提供 API Key 键，不写明文 SharedPreferences 或日志。`TokenStore` 接口保持
+  同步，原生壳启动时异步预加载、运行期内存缓存、写回异步队列。
+- **通知**：仅使用 Android 本地通知，不引入 FCM / 前台服务保活。应用进程被杀后不再有新的
+  PC 消息通知；定时通知使用非精确 `AlarmManager`（未申请精确闹钟权限，重启不恢复）。
+  权限拒绝时消息仍显示在应用内。
+- **LAN WebSocket**：自研 `ButlerWebSocket` Capacitor 插件（OkHttp）复用 I-3
+  `webSocket.ts` 的 factory seam，`allowMixedContent` 保持关闭；`/ws?token=` 与 6 位
+  Token 握手不变。为连接 LAN `ws://` 使用 Android cleartext 配置，仅应在可信局域网使用；
+  中继仍可使用 `wss://`。
+- **Web/PWA**：行为不变；Service Worker 只在 Web/PWA 注册，Capacitor 壳中跳过。
+
+### 构建与验证
+
+```bash
+npm --prefix mobile ci
+npm --prefix mobile run build
+npm --prefix mobile run android:sync
+cd mobile/android
+./gradlew assembleDebug
+```
+
+需要 JDK 21、Android SDK `platforms;android-37.0`、`build-tools;36.0.0`。Windows 使用
+`gradlew.bat assembleDebug`。CI 的 `android-build` job 执行 build、`cap sync android`、
+`assembleDebug`，上传 `ai-butler-mobile-debug-apk` artifact；`mobile-tests` /
+`server-tests` / `android-build` 三个 job 是 Batch J 的验证门禁。
+
+手机端测试覆盖 NativeBridge 契约、权限状态机、Token 安全存储 mock、扫码解析、错误码映射、
+unsupported 降级、原生 WebSocket 适配器、原生面板与扫码配对 UI。
 
 ## 🗺️ Roadmap
 
