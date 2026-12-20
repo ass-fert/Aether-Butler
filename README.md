@@ -430,6 +430,41 @@ npm --prefix server run build
 CI 中的 `server-tests` job 会在 Linux runner 上执行上述命令；根项目的 `typecheck-and-build`
 job 保持不变。
 
+## 📱 Batch I-3: 独立手机端 Web/PWA
+
+手机遥控页面已从 Electron 主进程内联字符串抽出为独立 Vite + React + TypeScript 项目
+`mobile/`，构建产物为 `mobile/dist`。详细构建、部署与安全说明见
+[mobile/README.md](mobile/README.md)。
+
+### 托管方式
+
+- **LAN 页**：PC 的 `GET /` 默认托管 `mobile/dist`；`mobile/dist` 未构建时回退到旧内联页。
+  `/ws?token=`、6 位 Token、二维码 URL 与 Batch B 协议不变。
+- **跨网静态页**：把 `mobile/dist` 自行部署到 HTTPS 静态托管，手机端配置 `wss://` 中继地址。
+  `server/` 在 I-3 不增加静态挂载，只提供 `/ws` 与 `/health`。
+- **Capacitor**：后续 Batch J 只打包 `mobile/dist`；TokenStore 抽象预留原生安全存储替换点。
+
+### 中继配置与 PC 设备 ID
+
+手机端中继配置需要：中继地址、手机设备 Token、**PC 设备 ID**。PC 设置 → 外部服务 →
+服务器中继在注册成功后会显示完整设备 ID 和复制按钮；缺少 PC 设备 ID 时允许注册连接，
+但手机端发送按钮禁用。多台 PC 需手动指定 deviceId，自动发现留待 v1.1；不使用 broadcast 兜底。
+
+### 已知行为与边界
+
+- LAN 源回复仍对全部 LAN 客户端广播；LAN 本地命令回执在该协议中无独立类型，显示为 assistant。
+- LAN 页由 PC 以 HTTP 提供，**不能注册 Service Worker / 安装 PWA**；HTTPS 静态页才具备 PWA
+  安装能力，且此时 LAN 的 `ws://` 会被浏览器作为 mixed content 阻止，跨网请使用 `wss://` 中继。
+- 连接时 LAN 优先，失败回退中继；切换前关闭旧 Transport，同一时刻只有一条活跃通道。断线按
+  1/2/4/8/16/30×5 退避，最多 10 次；中继 4003 不重试。未连接时不发送、不追加用户消息、不伪造回复。
+- Web 端 Token 只存 `localStorage`（固定键 `ai-butler.mobile.token.lan` /
+  `ai-butler.mobile.token.relay`），页面明确提示非强安全；手机端不保存 AI API Key、不调用 AI API。
+- 聊天与回执只以纯文本渲染；`index.html` 带 CSP。Service Worker 只缓存静态 shell / 资源，
+  不缓存 WebSocket、Token、聊天或 API 数据。
+- `npm --prefix mobile ci && npm --prefix mobile test` 覆盖传输选择/切换、replyTo 映射、
+  Token 存储与清理、无 API Key、无重复发送与离线保护；`npm --prefix mobile run build` 构建
+  `mobile/dist`。CI 新增 `mobile-tests` job。
+
 ## 🗺️ Roadmap
 
 - [ ] **CI hardening** — the basic `typecheck + build` job is in place (`.github/workflows/ci.yml`); next: cache the Electron download, add an `npm run pack` smoke test, and publish the unpacked app as an artifact.

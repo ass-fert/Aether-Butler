@@ -95,3 +95,28 @@ jobs:
 
       - name: Build relay server
         run: npm --prefix server run build
+
+  mobile-tests:
+    name: mobile web tests (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci
+
+      - name: Mobile tests
+        run: npm --prefix mobile test
+
+      - name: Build mobile web/PWA
+        run: npm --prefix mobile run build

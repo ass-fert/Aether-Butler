@@ -20,6 +20,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
     "test:watch": "vitest",
+    "build:mobile": "npm --prefix mobile run build",
     "rebuild": "node scripts/rebuild-native.cjs",
     "preview": "vite preview",
     "pack": "npm run build && electron-builder --config electron-builder.json --dir",
