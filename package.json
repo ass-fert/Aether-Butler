@@ -1,7 +1,7 @@
 {
   "name": "ai-butler",
   "productName": "AI 管家",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "AI 管家 — 《碧蓝档案》记忆大厅风格的 Windows 桌面 AI 管家",
   "author": {
@@ -24,7 +24,8 @@
     "rebuild": "node scripts/rebuild-native.cjs",
     "preview": "vite preview",
     "pack": "npm run build && electron-builder --config electron-builder.json --dir",
-    "dist": "npm run build && electron-builder --config electron-builder.json"
+    "dist": "npm run build && electron-builder --config electron-builder.json",
+    "postdist": "node scripts/fix-update-metadata.cjs"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.4.0",

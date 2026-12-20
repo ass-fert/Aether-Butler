@@ -35,7 +35,7 @@
     "target": [
       "nsis"
     ],
-    "artifactName": "ai-butler-setup-${version}.${ext}",
+    "artifactName": "AI 管家-${version}-${arch}.${ext}",
     "requestedExecutionLevel": "asInvoker"
   },
   "nsis": {
