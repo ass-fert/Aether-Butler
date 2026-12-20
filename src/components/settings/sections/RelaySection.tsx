@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Server, Trash2 } from 'lucide-react'
+import { Copy, Eye, EyeOff, Server, Trash2 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import { HighlightField } from '@/components/settings/SettingsSearchContext'
@@ -297,6 +297,25 @@ export default function RelaySection({
     }
   }, [showToast])
 
+  const handleCopyDeviceId = useCallback((): void => {
+    const deviceId = status.deviceId
+    if (deviceId === undefined) {
+      return
+    }
+    if (typeof navigator.clipboard?.writeText !== 'function') {
+      showToast('error', '复制失败，请手动选择设备 ID 复制')
+      return
+    }
+    void navigator.clipboard
+      .writeText(deviceId)
+      .then(() => {
+        showToast('success', '已复制 PC 设备 ID')
+      })
+      .catch(() => {
+        showToast('error', '复制失败，请手动选择设备 ID 复制')
+      })
+  }, [showToast, status.deviceId])
+
   const meta = STATE_META[status.state]
   const statusLabel = statusText(status, now)
   const safetyLine = statusLine(status)
@@ -452,12 +471,35 @@ export default function RelaySection({
           <div className="flex items-center gap-2 text-[11px]">
             <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
             <span className={`font-medium ${meta.textClass}`}>{statusLabel}</span>
-            {status.deviceId !== undefined ? (
-              <span className="truncate text-[10px] text-ink-faint">
-                ID: {status.deviceId}
-              </span>
-            ) : null}
           </div>
+          {status.state === 'registered' && status.deviceId !== undefined ? (
+            <div className="space-y-1 rounded-lg bg-white/40 px-2 py-1.5">
+              <div className="flex items-start gap-2">
+                <span className="min-w-0 break-all font-mono text-[10px] leading-relaxed text-ink-soft">
+                  设备 ID：{status.deviceId}
+                </span>
+                <button
+                  type="button"
+                  aria-label="复制 PC 设备 ID"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/50 bg-white/50 px-1.5 py-0.5 text-[10px] font-medium text-ink-soft hover:text-ink"
+                  onClick={handleCopyDeviceId}
+                >
+                  <Copy className="h-3 w-3" strokeWidth={2} />
+                  复制
+                </button>
+              </div>
+              <p className="text-[10px] leading-relaxed text-ink-faint">
+                手机端中继配置需填写此设备 ID。
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              <p className="text-[10px] text-ink-faint">连接后可获得设备 ID</p>
+              <p className="text-[10px] leading-relaxed text-ink-faint">
+                手机端中继配置需填写此设备 ID。
+              </p>
+            </div>
+          )}
           {safetyLine.length > 0 ? (
             <p className="break-words text-[10px] leading-relaxed text-ink-soft">
               {safetyLine}
