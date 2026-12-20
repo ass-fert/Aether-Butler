@@ -16,6 +16,7 @@
   "files": [
     "dist/**/*",
     "dist-electron/**/*",
+    "mobile/dist/**/*",
     "package.json",
     "!**/*.ts",
     "!**/*.tsx",
