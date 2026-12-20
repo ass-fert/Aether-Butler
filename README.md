@@ -443,6 +443,8 @@ job 保持不变。
 - **跨网静态页**：把 `mobile/dist` 自行部署到 HTTPS 静态托管，手机端配置 `wss://` 中继地址。
   `server/` 在 I-3 不增加静态挂载，只提供 `/ws` 与 `/health`。
 - **Capacitor**：后续 Batch J 只打包 `mobile/dist`；TokenStore 抽象预留原生安全存储替换点。
+- **桌面打包**：打包前先运行 `npm --prefix mobile ci && npm --prefix mobile run build`；
+  `electron-builder.json` 已包含 `mobile/dist/**/*`，未构建时 LAN 自动回退旧页。
 
 ### 中继配置与 PC 设备 ID
 
