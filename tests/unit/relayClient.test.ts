@@ -7,6 +7,12 @@ const mockState = vi.hoisted(() => ({
   startCalls: 0,
   stopCalls: 0,
   disposeCalls: 0,
+  sends: [] as Array<{
+    toDeviceId: string
+    type: string
+    capability: string | null
+    payload: unknown
+  }>,
   onStatus: null as
     | ((status: RelayStatus, errorKind: RelayErrorKind | null) => void)
     | null,
@@ -91,7 +97,13 @@ vi.mock('../../electron/relayConnection', () => {
       return null
     }
 
-    sendMessage(): Promise<{ ok: boolean; message: string }> {
+    sendMessage(request: {
+      toDeviceId: string
+      type: string
+      capability: string | null
+      payload: unknown
+    }): Promise<{ ok: boolean; message: string }> {
+      mockState.sends.push(request)
       return Promise.resolve({ ok: true, message: '已发送' })
     }
   }
@@ -116,6 +128,7 @@ beforeEach(() => {
   mockState.startCalls = 0
   mockState.stopCalls = 0
   mockState.disposeCalls = 0
+  mockState.sends = []
   mockState.onStatus = null
 })
 
@@ -220,5 +233,27 @@ describe('relayClient 服务编排', () => {
       client.disposeRelayClient()
     }).not.toThrow()
     expect(mockState.disposeCalls).toBe(1)
+  })
+
+  it('PC 本地 dbOperation 成功后广播对应 domain 的 sync.changed', async () => {
+    const client = await loadClient(null)
+    client.notifyRelaySyncDbChange('add_task', { ok: true })
+    client.notifyRelaySyncDbChange('delete_reminder', { ok: true })
+    client.notifyRelaySyncDbChange('list_tasks', { ok: true })
+    client.notifyRelaySyncDbChange('add_expense', { ok: false, error: '失败' })
+    await Promise.resolve()
+    expect(mockState.sends).toHaveLength(2)
+    expect(mockState.sends[0]).toMatchObject({
+      toDeviceId: 'broadcast',
+      type: 'sync.changed',
+      capability: 'sync',
+      payload: { domain: 'task' },
+    })
+    expect(mockState.sends[1]).toMatchObject({
+      toDeviceId: 'broadcast',
+      type: 'sync.changed',
+      capability: 'sync',
+      payload: { domain: 'reminder' },
+    })
   })
 })

@@ -173,6 +173,15 @@ export const RELAY_STATUS_CHANNEL = 'relay:status-changed'
 /** 中继入站事件（chat / motion / passthrough）→ 渲染进程 */
 export const RELAY_MESSAGE_CHANNEL = 'relay:message'
 
+/** PC 本地系统回执：手机通过中继写库成功后追加一条系统消息。 */
+export const SYNC_PC_RECEIPT_CHANNEL = 'sync:pc-receipt'
+
+/** 手机同步写入成功后，PC 聊天流收到的系统回执。 */
+export interface SyncPcReceiptNotice {
+  summary: string
+  at: number
+}
+
 /** AI 流式响应片段：主进程 → 发起请求的渲染进程 */
 export const AI_STREAM_CHUNK_CHANNEL = 'ai:stream-chunk'
 
@@ -1110,5 +1119,9 @@ export interface ButlerApi {
   /** 订阅中继入站事件 */
   onRelayMessage: (
     callback: (event: RelayInboundEvent) => void,
+  ) => Unsubscribe
+  /** 订阅手机同步写入后追加的 PC 本地系统回执 */
+  onSyncPcReceipt: (
+    callback: (notice: SyncPcReceiptNotice) => void,
   ) => Unsubscribe
 }

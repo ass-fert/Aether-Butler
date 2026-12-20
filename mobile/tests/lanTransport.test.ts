@@ -66,6 +66,15 @@ describe('LanTransport', () => {
     await expect(transport.sendChat(' 你好 ', 'evt-1')).resolves.toEqual({ ok: true })
     await expect(transport.sendMedia('toggle', 'evt-2')).resolves.toEqual({ ok: true })
     await expect(transport.sendMotion('Happy', 'evt-3')).resolves.toEqual({ ok: true })
+    await expect(
+      transport.sendSyncPull({ domain: 'task', limit: 50 }, 'evt-sync-1'),
+    ).resolves.toEqual({ ok: false, message: '数据同步仅支持中继' })
+    await expect(
+      transport.sendSyncWrite(
+        { action: 'task.add', title: '同步', dueAt: null },
+        'evt-sync-2',
+      ),
+    ).resolves.toEqual({ ok: false, message: '数据同步仅支持中继' })
     expect(socket.sent.map((raw) => JSON.parse(raw))).toEqual([
       { type: 'chat', text: '你好' },
       { type: 'media', action: 'toggle' },

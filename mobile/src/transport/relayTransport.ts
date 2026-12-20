@@ -1,15 +1,20 @@
 import type { RelayMobileConfig } from '../core/config'
 import { createId } from '../core/ids'
+import type { SyncPullPayload, SyncWritePayload } from '../../../shared/sync'
 import {
   buildRelayChatRoute,
   buildRelayMediaRoute,
   buildRelayMotionRoute,
   buildRelayRegisterFrame,
+  buildRelaySyncPullRoute,
+  buildRelaySyncWriteRoute,
   controlErrorMessage,
   mapRelayEnvelopeToIncoming,
   normalizeRelayConnectionConfig,
   parseRelayControlFrame,
   parseRelayEnvelope,
+  type RelayMessageRouteFrame,
+  type RelayValidationResult,
 } from '../protocol/relay'
 import type {
   IncomingMessage,
@@ -174,6 +179,18 @@ export class RelayTransport implements MobileTransport {
     )
   }
 
+  sendSyncPull(payload: SyncPullPayload, eventId: string): Promise<SendResult> {
+    return this.sendRoute((requestId) =>
+      buildRelaySyncPullRoute(this.config, requestId, eventId, payload),
+    )
+  }
+
+  sendSyncWrite(payload: SyncWritePayload, eventId: string): Promise<SendResult> {
+    return this.sendRoute((requestId) =>
+      buildRelaySyncWriteRoute(this.config, requestId, eventId, payload),
+    )
+  }
+
   onMessage(listener: (message: IncomingMessage) => void): () => void {
     this.messageListeners.add(listener)
     return () => {
@@ -191,7 +208,7 @@ export class RelayTransport implements MobileTransport {
   private sendRoute(
     build: (
       requestId: string,
-    ) => ReturnType<typeof buildRelayChatRoute>,
+    ) => RelayValidationResult<RelayMessageRouteFrame>,
   ): Promise<SendResult> {
     if (
       this.socket === null ||

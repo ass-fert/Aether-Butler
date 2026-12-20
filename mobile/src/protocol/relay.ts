@@ -6,10 +6,19 @@ import {
   type RelayEnvelope,
 } from '../../../shared/relay'
 import type { MediaControlAction } from '../../../shared/ipc'
+import {
+  isSyncChangedPayload,
+  isSyncReceiptPayload,
+  isSyncSnapshotPayload,
+  SYNC_CAPABILITY,
+  SYNC_EVENT_TYPES,
+  type SyncPullPayload,
+  type SyncWritePayload,
+} from '../../../shared/sync'
 import type { RelayMobileConfig } from '../core/config'
 import type { IncomingMessage } from '../transport/types'
 
-export const PHONE_RELAY_CAPABILITIES = ['chat', 'media', 'motion'] as const
+export const PHONE_RELAY_CAPABILITIES = ['chat', 'media', 'motion', 'sync'] as const
 export const MAX_MOBILE_CHAT_LENGTH = 2_000
 export const MAX_MOBILE_MOTION_LENGTH = 80
 
@@ -240,6 +249,38 @@ export function buildRelayMotionRoute(
   )
 }
 
+export function buildRelaySyncPullRoute(
+  config: RelayMobileConfig,
+  requestId: string,
+  eventId: string,
+  payload: SyncPullPayload,
+): RelayValidationResult<RelayMessageRouteFrame> {
+  return buildRouteFrame(
+    config,
+    requestId,
+    eventId,
+    SYNC_EVENT_TYPES.pull,
+    SYNC_CAPABILITY,
+    { ...payload },
+  )
+}
+
+export function buildRelaySyncWriteRoute(
+  config: RelayMobileConfig,
+  requestId: string,
+  eventId: string,
+  payload: SyncWritePayload,
+): RelayValidationResult<RelayMessageRouteFrame> {
+  return buildRouteFrame(
+    config,
+    requestId,
+    eventId,
+    SYNC_EVENT_TYPES.write,
+    SYNC_CAPABILITY,
+    { ...payload },
+  )
+}
+
 export function parseRelayControlFrame(raw: unknown): RelayControlFrame | null {
   if (!isRecord(raw) || typeof raw['action'] !== 'string') {
     return null
@@ -366,6 +407,21 @@ export function mapRelayEnvelopeToIncoming(
       text,
       ...(replyTo === undefined ? {} : { replyTo }),
     }
+  }
+  if (envelope.type === SYNC_EVENT_TYPES.snapshot) {
+    return isSyncSnapshotPayload(envelope.payload)
+      ? { kind: 'sync.snapshot', snapshot: envelope.payload }
+      : null
+  }
+  if (envelope.type === SYNC_EVENT_TYPES.receipt) {
+    return isSyncReceiptPayload(envelope.payload)
+      ? { kind: 'sync.receipt', receipt: envelope.payload }
+      : null
+  }
+  if (envelope.type === SYNC_EVENT_TYPES.changed) {
+    return isSyncChangedPayload(envelope.payload)
+      ? { kind: 'sync.changed', changed: envelope.payload }
+      : null
   }
   return null
 }

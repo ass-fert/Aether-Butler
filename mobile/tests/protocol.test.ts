@@ -148,7 +148,7 @@ describe('中继协议映射与 replyTo', () => {
     expect(buildRelayRegisterFrame('req-register')).toEqual({
       action: 'device.register',
       requestId: 'req-register',
-      capabilities: ['chat', 'media', 'motion'],
+      capabilities: ['chat', 'media', 'motion', 'sync'],
     })
     expect(
       buildRelayChatRoute(relayConfig(), 'req-1', 'evt-1', '  你好  '),

@@ -3,6 +3,7 @@ import type {
   MobileConfig,
   RelayMobileConfig,
 } from '../core/config'
+import type { SyncPullPayload, SyncWritePayload } from '../../../shared/sync'
 import { hasLanConfig, hasRelayConfig } from '../core/config'
 import { LanTransport } from './lanTransport'
 import { RelayTransport } from './relayTransport'
@@ -195,6 +196,20 @@ export class ConnectionManager {
 
   sendMotion(action: string, eventId: string): Promise<SendResult> {
     return this.send((transport) => transport.sendMotion(action, eventId))
+  }
+
+  sendSyncPull(
+    payload: SyncPullPayload,
+    eventId: string,
+  ): Promise<SendResult> {
+    return this.send((transport) => transport.sendSyncPull(payload, eventId))
+  }
+
+  sendSyncWrite(
+    payload: SyncWritePayload,
+    eventId: string,
+  ): Promise<SendResult> {
+    return this.send((transport) => transport.sendSyncWrite(payload, eventId))
   }
 
   private async send(

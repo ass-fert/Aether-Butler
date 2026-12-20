@@ -18,10 +18,18 @@ export interface RelayMediaEvent {
   action: MediaControlAction
 }
 
+export interface RelaySyncEvent {
+  eventId: string
+  deviceId: string
+  type: string
+  payload: unknown
+}
+
 export interface RelayDispatchHandlers {
   onChat: (event: Extract<RelayInboundEvent, { kind: 'chat' }>) => void
   onMotion: (event: Extract<RelayInboundEvent, { kind: 'motion' }>) => void
   onMedia: (event: RelayMediaEvent) => void
+  onSync: (event: RelaySyncEvent) => void
   onPassthrough: (
     event: Extract<RelayInboundEvent, { kind: 'passthrough' }>,
   ) => void
@@ -101,6 +109,16 @@ export function dispatchRelayEnvelope(
       eventId: envelope.eventId,
       deviceId: envelope.deviceId,
       action: action.slice(0, 80),
+    })
+    return true
+  }
+
+  if (key === 'sync') {
+    handlers.onSync({
+      eventId: envelope.eventId,
+      deviceId: envelope.deviceId,
+      type: envelope.type,
+      payload: envelope.payload,
     })
     return true
   }

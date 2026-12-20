@@ -1,4 +1,5 @@
 import type { LanConfig } from '../core/config'
+import type { SyncPullPayload, SyncWritePayload } from '../../../shared/sync'
 import {
   buildLanChatMessage,
   buildLanMediaMessage,
@@ -173,6 +174,20 @@ export class LanTransport implements MobileTransport {
     return message === null
       ? Promise.resolve({ ok: false, message: '动作名称不能为空' })
       : this.sendFrame(message)
+  }
+
+  sendSyncPull(
+    _payload: SyncPullPayload,
+    _eventId: string,
+  ): Promise<SendResult> {
+    return Promise.resolve({ ok: false, message: '数据同步仅支持中继' })
+  }
+
+  sendSyncWrite(
+    _payload: SyncWritePayload,
+    _eventId: string,
+  ): Promise<SendResult> {
+    return Promise.resolve({ ok: false, message: '数据同步仅支持中继' })
   }
 
   onMessage(listener: (message: IncomingMessage) => void): () => void {

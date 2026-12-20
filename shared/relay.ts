@@ -11,6 +11,7 @@ export const RELAY_CAPABILITIES = [
   'motion',
   'finance',
   'reminder',
+  'sync',
   'device',
 ] as const
 

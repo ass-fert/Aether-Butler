@@ -34,6 +34,7 @@ function handlers(): RelayDispatchHandlers {
     onChat: vi.fn(),
     onMotion: vi.fn(),
     onMedia: vi.fn(),
+    onSync: vi.fn(),
     onPassthrough: vi.fn(),
   }
 }
@@ -116,6 +117,28 @@ describe('中继入站分发', () => {
       ),
     ).toBe(false)
     expect(target.onChat).not.toHaveBeenCalled()
+  })
+
+  it('sync capability 交给主进程 sync handler，不进入 passthrough', () => {
+    const target = handlers()
+    const payload = { domain: 'task', limit: 50 }
+    expect(
+      dispatchRelayEnvelope(
+        envelope({
+          capability: 'sync',
+          type: 'sync.pull',
+          payload,
+        }),
+        target,
+      ),
+    ).toBe(true)
+    expect(target.onSync).toHaveBeenCalledWith({
+      eventId: 'event-1',
+      deviceId: 'device-1',
+      type: 'sync.pull',
+      payload,
+    })
+    expect(target.onPassthrough).not.toHaveBeenCalled()
   })
 })
 

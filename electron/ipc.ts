@@ -45,7 +45,10 @@ import { registerMemoryIpc } from './memoryStore'
 import { registerMediaIpc } from './mediaSession'
 import { registerPluginIpc } from './plugins'
 import { registerLanIpc } from './lanRemote'
-import { registerRelayIpcHandlers } from './relayClient'
+import {
+  notifyRelaySyncDbChange,
+  registerRelayIpcHandlers,
+} from './relayClient'
 import { registerAiIpc } from './aiClient'
 import { registerFocusIpc } from './focusTimer'
 import { registerReminderSchedulerIpc } from './reminderScheduler'
@@ -275,7 +278,11 @@ export function registerIpcHandlers(): void {
       if (!isDbAction(action)) {
         return { ok: false, error: `未授权的数据库动作: ${String(action)}` }
       }
-      return runDbOperation(action, payload)
+      const result = runDbOperation(action, payload)
+      if (result.ok) {
+        notifyRelaySyncDbChange(action, result)
+      }
+      return result
     },
   )
 

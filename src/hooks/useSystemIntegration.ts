@@ -517,6 +517,19 @@ export function useSystemIntegration(
     })
   }, [])
 
+  // 手机中继同步写入成功：只追加系统回执并刷新今日面板，不进入 AI 对话。
+  useEffect(() => {
+    const bridge: ButlerApi | undefined = window.electronAPI
+    if (bridge === undefined) {
+      return
+    }
+
+    return bridge.onSyncPcReceipt((notice) => {
+      addSystemMessage(`📱 手机同步：${notice.summary}`)
+      useAppStore.getState().bumpTodayRefresh()
+    })
+  }, [addSystemMessage])
+
   const showCameraNotice = useCallback((message: string): void => {
     setCameraNotice(message)
     if (cameraNoticeTimerRef.current !== null) {

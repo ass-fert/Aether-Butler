@@ -114,7 +114,7 @@ describe('RelayTransport 协议', () => {
     expect(frames(socket)[0]).toEqual({
       action: 'device.register',
       requestId: expect.any(String),
-      capabilities: ['chat', 'media', 'motion'],
+      capabilities: ['chat', 'media', 'motion', 'sync'],
     })
 
     const sending = transport.sendChat('你好', 'evt-1')
@@ -175,6 +175,89 @@ describe('RelayTransport 协议', () => {
         text: '媒体 play：失败（没有媒体）',
         replyTo: 'evt-2',
       },
+    ])
+    await transport.disconnect()
+  })
+
+  it('发送 sync.pull/write 帧并映射 sync.snapshot/receipt/changed', async () => {
+    const { transport, socket, messages } = await connectedTransport()
+    const pull = transport.sendSyncPull({ domain: 'task', limit: 50 }, 'sync-pull-1')
+    const pullRoute = frames(socket).find(
+      (frame) => frame['action'] === 'message.route',
+    )
+    expect(pullRoute).toMatchObject({
+      eventId: 'sync-pull-1',
+      type: 'sync.pull',
+      capability: 'sync',
+      payload: { domain: 'task', limit: 50 },
+    })
+    socket.triggerMessage({
+      action: 'message.route',
+      requestId: pullRoute?.['requestId'],
+      ok: true,
+      data: { delivery: 'online' },
+    })
+    await expect(pull).resolves.toEqual({ ok: true })
+
+    const write = transport.sendSyncWrite(
+      { action: 'task.add', title: '任务', dueAt: null },
+      'sync-write-1',
+    )
+    const writeRoute = frames(socket).filter(
+      (frame) => frame['action'] === 'message.route',
+    )[1]
+    expect(writeRoute).toMatchObject({
+      eventId: 'sync-write-1',
+      type: 'sync.write',
+      capability: 'sync',
+    })
+    socket.triggerMessage({
+      action: 'message.route',
+      requestId: writeRoute?.['requestId'],
+      ok: true,
+      data: { delivery: 'online' },
+    })
+    await expect(write).resolves.toEqual({ ok: true })
+
+    socket.triggerMessage(
+      envelope(
+        'sync.snapshot',
+        {
+          replyTo: 'sync-pull-1',
+          domain: 'task',
+          ok: true,
+          generatedAt: 1,
+          items: [],
+        },
+        { capability: 'sync' },
+      ),
+    )
+    socket.triggerMessage(
+      envelope(
+        'sync.receipt',
+        {
+          replyTo: 'sync-write-1',
+          action: 'task.add',
+          ok: true,
+          entityId: 1,
+          summary: '已添加待办：任务',
+          duplicate: false,
+          at: 1,
+        },
+        { capability: 'sync' },
+      ),
+    )
+    socket.triggerMessage(
+      envelope(
+        'sync.changed',
+        { domain: 'task', at: 1 },
+        { capability: 'sync' },
+      ),
+    )
+    expect(messages.map((message) => message.kind)).toEqual([
+      'sync.snapshot',
+      'sync.receipt',
+      'sync.changed',
     ])
     await transport.disconnect()
   })

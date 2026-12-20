@@ -56,6 +56,14 @@ class FakeTransport implements MobileTransport {
     return this.sendResult
   }
 
+  async sendSyncPull(): Promise<SendResult> {
+    return this.sendResult
+  }
+
+  async sendSyncWrite(): Promise<SendResult> {
+    return this.sendResult
+  }
+
   onMessage(listener: (message: IncomingMessage) => void): () => void {
     this.messageListeners.add(listener)
     return () => {

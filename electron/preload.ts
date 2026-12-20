@@ -17,6 +17,7 @@ import {
   REMINDER_MISSED_CHANNEL,
   REMINDER_TRIGGERED_CHANNEL,
   SILENT_MODE_TOGGLE_CHANNEL,
+  SYNC_PC_RECEIPT_CHANNEL,
   SYSTEM_CHANNELS,
   UPDATE_STATUS_CHANNEL,
   WEATHER_CONDITIONS,
@@ -74,6 +75,7 @@ import {
   type RendererLogLevel,
   type RendererLogPayload,
   type SmtpConfig,
+  type SyncPcReceiptNotice,
   type UpdateActionResult,
   type UpdateCheckResult,
   type UpdateEvent,
@@ -173,6 +175,7 @@ const lanMessageListeners = new Set<(envelope: LanMessageEnvelope) => void>()
 const lanStatusListeners = new Set<(status: LanRemoteStatus) => void>()
 const relayMessageListeners = new Set<(event: RelayInboundEvent) => void>()
 const relayStatusListeners = new Set<(status: RelayStatus) => void>()
+const syncPcReceiptListeners = new Set<(notice: SyncPcReceiptNotice) => void>()
 const aiStreamChunkListeners = new Set<AiStreamChunkListener>()
 const focusEndedListeners = new Set<FocusEndedListener>()
 const reminderTriggeredListeners = new Set<ReminderTriggeredListener>()
@@ -290,6 +293,16 @@ function notifyRelayStatus(status: RelayStatus): void {
         '[preload] 中继状态回调抛错:',
         error instanceof Error ? error.name : 'unknown',
       )
+    }
+  }
+}
+
+function notifySyncPcReceipt(notice: SyncPcReceiptNotice): void {
+  for (const listener of syncPcReceiptListeners) {
+    try {
+      listener(notice)
+    } catch (error: unknown) {
+      console.error('[preload] 同步回执回调抛错:', error instanceof Error ? error.name : 'unknown')
     }
   }
 }
@@ -433,6 +446,22 @@ const handleRelayStatus: (event: IpcRendererEvent, payload: unknown) => void = (
   notifyRelayStatus(normalizeRelayStatus(payload))
 }
 
+const handleSyncPcReceipt: (event: IpcRendererEvent, payload: unknown) => void = (
+  _event,
+  payload,
+) => {
+  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+    return
+  }
+  const record = payload as Record<string, unknown>
+  const summary = record['summary']
+  const at = record['at']
+  if (typeof summary !== 'string' || summary.length === 0 || typeof at !== 'number') {
+    return
+  }
+  notifySyncPcReceipt({ summary, at })
+}
+
 const handleAiStreamChunk: (event: IpcRendererEvent, payload: unknown) => void = (
   _event,
   payload,
@@ -484,6 +513,7 @@ ipcRenderer.on(LAN_MESSAGE_CHANNEL, handleLanMessage)
 ipcRenderer.on(LAN_STATUS_CHANNEL, handleLanStatus)
 ipcRenderer.on(RELAY_MESSAGE_CHANNEL, handleRelayMessage)
 ipcRenderer.on(RELAY_STATUS_CHANNEL, handleRelayStatus)
+ipcRenderer.on(SYNC_PC_RECEIPT_CHANNEL, handleSyncPcReceipt)
 ipcRenderer.on(AI_STREAM_CHUNK_CHANNEL, handleAiStreamChunk)
 ipcRenderer.on(FOCUS_ENDED_CHANNEL, handleFocusEnded)
 ipcRenderer.on(REMINDER_TRIGGERED_CHANNEL, handleReminderTriggered)
@@ -2384,6 +2414,9 @@ const api = {
 
   onRelayMessage: (callback: (event: RelayInboundEvent) => void): (() => void) =>
     subscribe(relayMessageListeners, callback, RELAY_MESSAGE_CHANNEL),
+
+  onSyncPcReceipt: (callback: (notice: SyncPcReceiptNotice) => void): (() => void) =>
+    subscribe(syncPcReceiptListeners, callback, SYNC_PC_RECEIPT_CHANNEL),
 
   reminders: {
     onTriggered: (callback: (payload: ReminderTriggeredPayload) => void): (() => void) =>

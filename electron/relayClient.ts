@@ -5,6 +5,11 @@ import {
   IPC_CHANNELS,
   RELAY_MESSAGE_CHANNEL,
   RELAY_STATUS_CHANNEL,
+  SYNC_PC_RECEIPT_CHANNEL,
+  type DbAction,
+  type IpcResult,
+  type MediaControlAction,
+  type SyncPcReceiptNotice,
 } from '../shared/ipc'
 import {
   validateRelayConfigUpdate,
@@ -24,8 +29,20 @@ import {
   type RelayState,
   type RelayStatus,
 } from '../shared/relay'
+import {
+  SYNC_CAPABILITY,
+  SYNC_EVENT_TYPES,
+  syncDomainForDbAction,
+  type SyncDomain,
+  type SyncSnapshotPayload,
+  type SyncReceiptPayload,
+  type SyncChangedPayload,
+} from '../shared/sync'
 import { controlMedia } from './mediaSession'
-import { dispatchRelayEnvelope } from './relayDispatch'
+import {
+  dispatchRelayEnvelope,
+  type RelaySyncEvent,
+} from './relayDispatch'
 import {
   getRelayConfigView as buildRelayConfigView,
   loadRelayConfigFromDisk,
@@ -35,7 +52,7 @@ import {
   defaultRelayConfig,
 } from './relayConfig'
 import { RelayConnection } from './relayConnection'
-import type { MediaControlAction } from '../shared/ipc'
+import { createSyncService } from './syncService'
 
 interface RelayLifecycleSnapshot {
   socketActive: boolean
@@ -51,6 +68,8 @@ let latestErrorKind: RelayErrorKind | null = null
 let lastLoggedState: RelayState | 'none' = 'none'
 let lastLoggedErrorKind: RelayErrorKind | null = null
 let ipcRegistered = false
+let syncWriteChain: Promise<void> = Promise.resolve()
+const syncService = createSyncService()
 
 const connection = new RelayConnection({
   getConfig: () => ({
@@ -180,6 +199,120 @@ function broadcastRelayMessage(event: RelayInboundEvent): void {
   }
 }
 
+function broadcastSyncPcReceipt(notice: SyncPcReceiptNotice): void {
+  if (disposed) {
+    return
+  }
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (window.isDestroyed()) {
+      continue
+    }
+    try {
+      window.webContents.send(SYNC_PC_RECEIPT_CHANNEL, notice)
+    } catch {
+      // Window may be closing while the last receipt is delivered.
+    }
+  }
+}
+
+async function sendSyncSnapshot(
+  deviceId: string,
+  snapshot: SyncSnapshotPayload,
+): Promise<void> {
+  if (disposed) {
+    return
+  }
+  await connection
+    .sendMessage({
+      toDeviceId: deviceId,
+      type: SYNC_EVENT_TYPES.snapshot,
+      capability: SYNC_CAPABILITY,
+      payload: snapshot,
+    })
+    .catch(() => undefined)
+}
+
+async function sendSyncReceipt(
+  deviceId: string,
+  receipt: SyncReceiptPayload,
+): Promise<void> {
+  if (disposed) {
+    return
+  }
+  await connection
+    .sendMessage({
+      toDeviceId: deviceId,
+      type: SYNC_EVENT_TYPES.receipt,
+      capability: SYNC_CAPABILITY,
+      payload: receipt,
+    })
+    .catch(() => undefined)
+}
+
+async function broadcastSyncChanged(domain: SyncDomain): Promise<void> {
+  if (disposed) {
+    return
+  }
+  const payload: SyncChangedPayload = { domain, at: Date.now() }
+  await connection
+    .sendMessage({
+      toDeviceId: 'broadcast',
+      type: SYNC_EVENT_TYPES.changed,
+      capability: SYNC_CAPABILITY,
+      payload,
+    })
+    .catch(() => undefined)
+}
+
+/**
+ * PC 本地（IPC / AI 动作 / 命令）写库成功后触发。
+ * 只发送 domain 变更提示，不携带实体内容或删除标记；服务器会排除 PC 自身。
+ */
+export function notifyRelaySyncDbChange(
+  action: DbAction,
+  result: IpcResult,
+): void {
+  if (!result.ok || disposed) {
+    return
+  }
+  const domain = syncDomainForDbAction(action)
+  if (domain === null) {
+    return
+  }
+  void broadcastSyncChanged(domain)
+}
+
+function handleSyncPull(event: RelaySyncEvent): void {
+  const snapshot = syncService.handlePull(event.eventId, event.payload)
+  void sendSyncSnapshot(event.deviceId, snapshot)
+}
+
+async function handleSyncWrite(event: RelaySyncEvent): Promise<void> {
+  const outcome = syncService.handleWrite(event.eventId, event.payload)
+  if (outcome.pcNotice !== null) {
+    broadcastSyncPcReceipt(outcome.pcNotice)
+  }
+  await sendSyncReceipt(event.deviceId, outcome.receipt)
+  if (outcome.changedDomain !== null) {
+    await broadcastSyncChanged(outcome.changedDomain)
+  }
+}
+
+function handleSyncEvent(event: RelaySyncEvent): void {
+  if (disposed) {
+    return
+  }
+  if (event.type === SYNC_EVENT_TYPES.pull) {
+    handleSyncPull(event)
+    return
+  }
+  if (event.type === SYNC_EVENT_TYPES.write) {
+    syncWriteChain = syncWriteChain
+      .then(() => handleSyncWrite(event))
+      .catch(() => undefined)
+  }
+}
+
 function sendMediaStatus(
   event: { eventId: string; deviceId: string; action: MediaControlAction },
   result: { ok: boolean; message: string },
@@ -220,6 +353,9 @@ function handleEnvelope(envelope: RelayEnvelope): void {
         .catch(() => {
           sendMediaStatus(event, { ok: false, message: '媒体控制失败' })
         })
+    },
+    onSync: (event) => {
+      handleSyncEvent(event)
     },
     onPassthrough: (event) => {
       broadcastRelayMessage(event)
