@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactElement } from 'react'
 import ChatPanel from './components/ChatPanel'
 import ConnectionPanel from './components/ConnectionPanel'
 import ControlPanel from './components/ControlPanel'
+import NativePanel from './components/NativePanel'
 import StatusBanner from './components/StatusBanner'
 import { appendIncomingMessage, appendUserMessage } from './core/chatMessages'
 import type { ChatItem } from './core/chatMessages'
 import { createId } from './core/ids'
 import { hasLanConfig, hasRelayConfig } from './core/config'
+import { parseLanPairingQr } from './core/pairing'
 import {
   normalizeRelayConnectionConfig,
 } from './protocol/relay'
@@ -15,18 +17,15 @@ import {
   normalizeLanBaseUrl,
   validateLanToken,
 } from './protocol/lan'
-import { getBrowserStorage } from './storage/browserStorage'
-import { LocalStorageTokenStore } from './storage/localStorageTokenStore'
+import { createWebRuntime } from './native/runtime'
+import type { MobileRuntime } from './native/runtime'
 import {
   composeMobileConfig,
   defaultMobileSettings,
   loadStoredSettings,
   saveStoredSettings,
 } from './storage/settingsStore'
-import type {
-  StoredMobileSettings,
-} from './storage/settingsStore'
-import type { StorageLike, TokenStore } from './storage/tokenStore'
+import type { StoredMobileSettings } from './storage/settingsStore'
 import { ConnectionManager } from './transport/connectionManager'
 import type {
   MobileMediaAction,
@@ -39,18 +38,26 @@ function errorMessage(error: unknown): string {
     : '操作失败，请稍后重试'
 }
 
-export default function App(): ReactElement {
-  const [storage] = useState<StorageLike>(() => getBrowserStorage())
-  const [tokenStore] = useState<TokenStore>(
-    () => new LocalStorageTokenStore(storage),
-  )
+export interface AppProps {
+  runtime?: MobileRuntime
+}
+
+export default function App({ runtime: runtimeProp }: AppProps = {}): ReactElement {
+  const fallbackRuntime = useMemo(() => createWebRuntime(), [])
+  const runtime = runtimeProp ?? fallbackRuntime
   const manager = useMemo(
     () =>
       new ConnectionManager({
         getConfig: () =>
-          composeMobileConfig(loadStoredSettings(storage), tokenStore),
+          composeMobileConfig(
+            loadStoredSettings(runtime.storage),
+            runtime.tokenStore,
+          ),
+        ...(runtime.createWebSocket === undefined
+          ? {}
+          : { createWebSocket: runtime.createWebSocket }),
       }),
-    [storage, tokenStore],
+    [runtime],
   )
 
   const [settings, setSettings] = useState<StoredMobileSettings>(
@@ -66,9 +73,12 @@ export default function App(): ReactElement {
   const [sending, setSending] = useState(false)
   const [controlBusy, setControlBusy] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState('')
+  const [scanBusy, setScanBusy] = useState(false)
+  const [notice, setNotice] = useState(runtime.startupNotice ?? '')
   const [now, setNow] = useState(() => Date.now())
   const [savedRelayTargetMissing, setSavedRelayTargetMissing] = useState(false)
+  const notificationIdRef = useRef(1)
+  const notificationWarnedRef = useRef(false)
 
   useEffect(() => {
     const unsubscribeStatus = manager.onStatus((next) => {
@@ -76,11 +86,41 @@ export default function App(): ReactElement {
     })
     const unsubscribeMessage = manager.onMessage((message) => {
       setMessages((previous) => appendIncomingMessage(previous, message))
+      if (
+        runtime.nativeShell &&
+        document.visibilityState !== 'visible' &&
+        (message.kind === 'assistant' || message.kind === 'receipt')
+      ) {
+        const id = notificationIdRef.current
+        notificationIdRef.current =
+          id >= 2_000_000_000 ? 1 : id + 1
+        const body =
+          message.kind === 'receipt' ? `回执：${message.summary}` : message.text
+        void runtime.bridge
+          .showNotification({
+            id,
+            title: 'AI 管家',
+            body: body.slice(0, 500),
+          })
+          .then((result) => {
+            if (
+              !result.ok &&
+              result.code === 'permission_denied' &&
+              !notificationWarnedRef.current
+            ) {
+              notificationWarnedRef.current = true
+              setNotice(
+                '通知权限未开启，消息仍会显示在应用内；可在“原生能力”中授权或去系统设置。',
+              )
+            }
+          })
+          .catch(() => undefined)
+      }
     })
 
-    let stored = loadStoredSettings(storage)
-    let storedLanToken = tokenStore.get('lan') ?? ''
-    const storedRelayToken = tokenStore.get('relay') ?? ''
+    let stored = loadStoredSettings(runtime.storage)
+    let storedLanToken = runtime.tokenStore.get('lan') ?? ''
+    const storedRelayToken = runtime.tokenStore.get('relay') ?? ''
 
     const search = window.location.search
     const tokenParam = new URLSearchParams(search).get('token')
@@ -101,8 +141,13 @@ export default function App(): ReactElement {
         stored = { ...stored, lanBaseUrl: normalizedBase.value }
         storedLanToken = normalizedToken.value
         try {
-          tokenStore.set('lan', normalizedToken.value)
-          saveStoredSettings(storage, stored)
+          runtime.tokenStore.set('lan', normalizedToken.value)
+          saveStoredSettings(runtime.storage, stored)
+          if (runtime.tokenStore.flush !== undefined) {
+            void runtime.tokenStore.flush().catch(() => {
+              setNotice('无法保存 LAN 配对 Token，请检查系统存储')
+            })
+          }
         } catch {
           setNotice('无法保存 LAN 配对信息，请检查浏览器存储权限')
         }
@@ -121,7 +166,7 @@ export default function App(): ReactElement {
         stored.relayPcDeviceId.trim().length === 0,
     )
 
-    const config = composeMobileConfig(stored, tokenStore)
+    const config = composeMobileConfig(stored, runtime.tokenStore)
     if (hasLanConfig(config) || hasRelayConfig(config)) {
       // 页面加载时只尝试一次；失败后由用户手动“测试并连接”。
       void manager.connect().catch((error: unknown) => {
@@ -134,7 +179,7 @@ export default function App(): ReactElement {
       unsubscribeMessage()
       manager.dispose()
     }
-  }, [manager, storage, tokenStore])
+  }, [manager, runtime])
 
   useEffect(() => {
     if (status.nextRetryAt === undefined) {
@@ -161,6 +206,7 @@ export default function App(): ReactElement {
   const panelBusy =
     busy || status.state === 'connecting' || status.state === 'reconnecting'
   const canDisconnect = status.state !== 'offline'
+  const canScan = runtime.nativeShell
 
   const updateSettings = (patch: Partial<StoredMobileSettings>): void => {
     setSettings((previous) => ({ ...previous, ...patch }))
@@ -220,11 +266,12 @@ export default function App(): ReactElement {
     }
 
     try {
-      tokenStore.set('lan', nextLanToken)
-      tokenStore.set('relay', nextRelayToken)
-      saveStoredSettings(storage, next)
+      runtime.tokenStore.set('lan', nextLanToken)
+      runtime.tokenStore.set('relay', nextRelayToken)
+      saveStoredSettings(runtime.storage, next)
+      await runtime.tokenStore.flush?.()
     } catch {
-      setNotice('无法保存连接配置，请检查浏览器存储权限')
+      setNotice('无法保存连接配置，请检查应用存储权限')
       return
     }
     setSettings(next)
@@ -267,17 +314,64 @@ export default function App(): ReactElement {
   }
 
   const handleClearLanToken = (): void => {
-    tokenStore.clear('lan')
+    runtime.tokenStore.clear('lan')
     setLanToken('')
     setNotice('已清除 LAN Token')
+    void runtime.tokenStore.flush?.().catch(() => {
+      setNotice('无法清除系统安全存储中的 LAN Token')
+    })
     void manager.disconnect().catch(() => undefined)
   }
 
   const handleClearRelayToken = (): void => {
-    tokenStore.clear('relay')
+    runtime.tokenStore.clear('relay')
     setRelayDeviceToken('')
     setNotice('已清除中继 Token')
+    void runtime.tokenStore.flush?.().catch(() => {
+      setNotice('无法清除系统安全存储中的中继 Token')
+    })
     void manager.disconnect().catch(() => undefined)
+  }
+
+  const handleScanQr = async (): Promise<void> => {
+    if (!runtime.nativeShell || scanBusy) {
+      return
+    }
+    setScanBusy(true)
+    setNotice('')
+    try {
+      const scanned = await runtime.bridge.scanQr()
+      if (!scanned.ok) {
+        setNotice(
+          scanned.code === 'cancelled' ? '已取消扫码' : scanned.message,
+        )
+        return
+      }
+      const pairing = parseLanPairingQr(scanned.text)
+      if (!pairing.ok) {
+        setNotice(pairing.message)
+        return
+      }
+      const next: StoredMobileSettings = {
+        ...settings,
+        lanBaseUrl: pairing.value.baseUrl,
+      }
+      try {
+        runtime.tokenStore.set('lan', pairing.value.token)
+        saveStoredSettings(runtime.storage, next)
+        await runtime.tokenStore.flush?.()
+      } catch {
+        setNotice('无法保存 LAN 配对信息，请检查系统存储')
+        return
+      }
+      setSettings(next)
+      setLanToken(pairing.value.token)
+      await manager.connect()
+    } catch (error: unknown) {
+      setNotice(errorMessage(error))
+    } finally {
+      setScanBusy(false)
+    }
   }
 
   const handleSend = async (): Promise<void> => {
@@ -372,6 +466,9 @@ export default function App(): ReactElement {
         relayTargetMissing={relayTargetMissingHint}
         busy={panelBusy}
         canDisconnect={canDisconnect}
+        nativeShell={runtime.nativeShell}
+        showScan={canScan}
+        scanning={scanBusy}
         notice={notice}
         onLanBaseUrlChange={(value) => {
           updateSettings({ lanBaseUrl: value })
@@ -392,7 +489,11 @@ export default function App(): ReactElement {
         }}
         onClearLanToken={handleClearLanToken}
         onClearRelayToken={handleClearRelayToken}
+        onScanQr={() => {
+          void handleScanQr()
+        }}
       />
+      {runtime.nativeShell ? <NativePanel bridge={runtime.bridge} /> : null}
       <ChatPanel
         items={messages}
         input={input}

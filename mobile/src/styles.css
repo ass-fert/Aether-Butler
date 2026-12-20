@@ -260,6 +260,11 @@ input:disabled {
   font-size: 10px;
 }
 
+.scan-button {
+  align-self: flex-start;
+  margin-top: 3px;
+}
+
 .primary-button:active,
 .secondary-button:active,
 .small-button:active {
@@ -451,6 +456,78 @@ input:disabled {
   font-size: 10px;
   line-height: 1.6;
   text-align: center;
+}
+
+.native-panel {
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 11px 12px;
+  background: var(--panel);
+}
+
+.native-panel summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.native-panel[open] summary {
+  margin-bottom: 10px;
+}
+
+.native-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.native-capabilities {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.native-capability {
+  padding: 8px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.native-capability-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.native-capability-head span {
+  color: var(--ink-faint);
+  font-size: 10px;
+}
+
+.native-capability .hint {
+  margin: 3px 0 0;
+}
+
+.native-action {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.native-action h2 {
+  margin: 0 0 2px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.native-action .small-button {
+  align-self: flex-start;
 }
 
 @keyframes pulse {

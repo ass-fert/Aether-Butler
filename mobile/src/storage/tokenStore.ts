@@ -16,4 +16,6 @@ export interface TokenStore {
   set(kind: TokenKind, token: string): void
   clear(kind: TokenKind): void
   clearAll(): void
+  /** 原生壳：等待挂起的异步安全存储写入；Web 实现不需要提供。 */
+  flush?(): Promise<void>
 }

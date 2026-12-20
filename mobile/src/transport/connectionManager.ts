@@ -6,6 +6,7 @@ import type {
 import { hasLanConfig, hasRelayConfig } from '../core/config'
 import { LanTransport } from './lanTransport'
 import { RelayTransport } from './relayTransport'
+import type { WebSocketFactory } from './webSocket'
 import type {
   MobileMediaAction,
   MobileTransport,
@@ -29,6 +30,8 @@ export type TransportCandidate =
 export interface ConnectionManagerOptions {
   getConfig: () => MobileConfig
   createTransport?: (candidate: TransportCandidate) => MobileTransport
+  /** 原生壳注入 OkHttp WebSocket 适配器；Web/PWA 默认浏览器 WebSocket。 */
+  createWebSocket?: WebSocketFactory
   retryDelays?: readonly number[]
   maxRetries?: number
   now?: () => number
@@ -59,6 +62,7 @@ interface CandidateResult {
 export class ConnectionManager {
   private readonly getConfig: () => MobileConfig
   private readonly createTransport: (candidate: TransportCandidate) => MobileTransport
+  private readonly createWebSocket: WebSocketFactory | undefined
   private readonly retryDelays: readonly number[]
   private readonly maxRetries: number
   private readonly now: () => number
@@ -86,6 +90,7 @@ export class ConnectionManager {
     this.createTransport =
       options.createTransport ??
       ((candidate) => this.createDefaultTransport(candidate))
+    this.createWebSocket = options.createWebSocket
     this.retryDelays = options.retryDelays ?? RETRY_DELAYS_MS
     this.maxRetries = options.maxRetries ?? MAX_RETRIES
     this.now = options.now ?? (() => Date.now())
@@ -499,9 +504,10 @@ export class ConnectionManager {
   }
 
   private createDefaultTransport(candidate: TransportCandidate): MobileTransport {
-    return candidate.kind === 'lan'
-      ? new LanTransport(candidate.config)
-      : new RelayTransport(candidate.config)
+    if (candidate.kind === 'lan') {
+      return new LanTransport(candidate.config, this.createWebSocket)
+    }
+    return new RelayTransport(candidate.config, this.createWebSocket)
   }
 
   private nextEpoch(): number {

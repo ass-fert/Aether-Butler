@@ -9,6 +9,9 @@ export interface ConnectionPanelProps {
   relayTargetMissing: boolean
   busy: boolean
   canDisconnect: boolean
+  nativeShell: boolean
+  showScan: boolean
+  scanning: boolean
   notice: string
   onLanBaseUrlChange: (value: string) => void
   onLanTokenChange: (value: string) => void
@@ -19,6 +22,7 @@ export interface ConnectionPanelProps {
   onDisconnect: () => void
   onClearLanToken: () => void
   onClearRelayToken: () => void
+  onScanQr: () => void
 }
 
 export default function ConnectionPanel({
@@ -30,6 +34,9 @@ export default function ConnectionPanel({
   relayTargetMissing,
   busy,
   canDisconnect,
+  nativeShell,
+  showScan,
+  scanning,
   notice,
   onLanBaseUrlChange,
   onLanTokenChange,
@@ -40,6 +47,7 @@ export default function ConnectionPanel({
   onDisconnect,
   onClearLanToken,
   onClearRelayToken,
+  onScanQr,
 }: ConnectionPanelProps): ReactElement {
   return (
     <details className="connection-panel" open>
@@ -52,8 +60,20 @@ export default function ConnectionPanel({
       <div className="form-section">
         <h2>局域网（LAN）</h2>
         <p className="hint">
-          扫码打开电脑上的局域网页面时，会自动填入当前地址与 6 位 Token，并尝试一次自动连接。
+          {nativeShell
+            ? '扫描电脑 LAN 配对二维码后会自动填入地址与 6 位 Token，并触发连接。'
+            : '扫码打开电脑上的局域网页面时，会自动填入当前地址与 6 位 Token，并尝试一次自动连接。'}
         </p>
+        {showScan ? (
+          <button
+            type="button"
+            className="small-button scan-button"
+            disabled={scanning || busy}
+            onClick={onScanQr}
+          >
+            {scanning ? '扫码中…' : '扫码连接 PC'}
+          </button>
+        ) : null}
         <label htmlFor="lan-base-url">LAN 地址</label>
         <input
           id="lan-base-url"
@@ -149,10 +169,18 @@ export default function ConnectionPanel({
         </p>
       </div>
 
-      <p className="hint security-hint">
-        Web 端 Token 只存在当前浏览器的 localStorage，非强安全存储；Capacitor 原生壳后续会替换为
-        SecureStorage / Keystore。手机端绝不保存 AI API Key，AI Key 只存在电脑端。
-      </p>
+      {nativeShell ? (
+        <p className="hint security-hint">
+          Android 壳中的 Token 由 Android Keystore 加密保存；手机端绝不保存 AI
+          API Key，AI Key 只存在电脑端。
+        </p>
+      ) : (
+        <p className="hint security-hint">
+          Web 端 Token 只存在当前浏览器的 localStorage，非强安全存储；Capacitor
+          原生壳中由 Android Keystore 加密保存。手机端绝不保存 AI API Key，AI
+          Key 只存在电脑端。
+        </p>
+      )}
       <div className="button-row">
         <button
           type="button"
