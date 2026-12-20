@@ -9,6 +9,8 @@
 
 ## 构建与测试
 
+手机端（Web/PWA 与 Android 壳）需要 Node.js >= 24.0.0（Capacitor 9 CLI 的引擎要求）。
+
 ```bash
 npm --prefix mobile ci
 npm --prefix mobile run typecheck

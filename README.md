@@ -516,7 +516,7 @@ cd mobile/android
 ./gradlew assembleDebug
 ```
 
-需要 JDK 21、Android SDK `platforms;android-37.0`、`build-tools;36.0.0`。Windows 使用
+需要 Node.js 24、JDK 21、Android SDK `platforms;android-37.0`、`build-tools;36.0.0`。Windows 使用
 `gradlew.bat assembleDebug`。CI 的 `android-build` job 执行 build、`cap sync android`、
 `assembleDebug`，上传 `ai-butler-mobile-debug-apk` artifact；`mobile-tests` /
 `server-tests` / `android-build` 三个 job 是 Batch J 的验证门禁。
