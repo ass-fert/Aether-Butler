@@ -1,4 +1,4 @@
-# AI 管家 · 手机端 Web/PWA 与 Android 壳
+# AI 管家 · 手机端 Web/PWA 与 Android 壳（v1.1.0）
 
 独立于桌面应用的手机端，支持局域网（LAN）和跨网中继两种传输：
 
@@ -7,6 +7,10 @@
 - 数据页（Batch I-4）：在“遥控 / 数据”页签中查看任务、提醒、最近记账与月度汇总，并可在中继下创建记账/待办/提醒。
 
 手机端不保存 AI API Key，不读取 PC 主进程 Key，不运行 AI / Live2D。
+
+v1.1.0 的 Android 安装包从 GitHub Releases 下载
+`AI 管家-1.1.0-android-debug.apk`（debug 构建）；PWA 使用 HTTPS 静态部署或 PC 的 HTTP
+LAN 页。二维码只用于 LAN 配对；中继需手输服务器地址 + 手机设备 Token + PC 设备 ID。
 
 ## 构建与测试
 
@@ -67,8 +71,8 @@ npm run pack
   返回 `outcome: "opened_system_ui"`。UI 文案会明确提示“已打开系统短信/时钟/日历，请在系统界面确认”。
   注意：Android 的 `AlarmClock.ACTION_SET_ALARM` 需要 `com.android.alarm.permission.SET_ALARM`；
   Batch J 不申请该额外权限，因此权限受限时闹钟会回退为打开系统时钟的闹钟列表，由用户手动设置。
-- 原生能力只做手机本地能力，**Batch J 不做 PC AI 远程调用**；PC 远程调用留待 v1.1，
-  且必须带 PC 侧确认机制。
+- 原生能力只做手机本地能力，**Batch J 不做 PC AI 远程调用**；PC 远程调用未纳入 v1.1，
+  留待后续，且必须带 PC 侧确认机制。
 
 ### 权限与隐私
 
@@ -144,7 +148,7 @@ LAN Token 每次 PC 启动重新生成；PC 重启后需要重新扫码。PC 的
 - PC 设备 ID：**必填**。在 PC 设置 → 外部服务 → 服务器中继查看并复制；多台 PC 时手动指定目标。
 
 缺少 PC 设备 ID 时仍允许设备注册连接，但发送按钮禁用并显示提示；I-3 不采用 broadcast
-兜底，也不做自动发现，自动发现留待 v1.1。
+兜底，也不做自动发现，自动发现未纳入 v1.1。
 
 中继消息复用 I-2 协议：入站 `chat.message` / `media.command` / `motion.command`，出站
 `chat.reply` / `chat.receipt` / `media.status`，`replyTo` 关联入站 `eventId`。服务器
@@ -203,7 +207,7 @@ Batch I-4 新增 capability `sync` 和 `sync.pull` / `sync.snapshot` / `sync.wri
   重连后看到 `notified`。
 - 手机写入成功后，PC 聊天流只追加一条 `sync:pc-receipt` 系统消息并刷新今日面板；不经过
   `actionRouter`、AI 对话、TTS 或 AI 超支提醒；重复命中不追加。
-- 不做持久 outbox、持久 change log、tombstone 广播、完整会话历史；这些留待 v1.1。
+- 不做持久 outbox、持久 change log、tombstone 广播、完整会话历史；这些未纳入 v1.1。
 
 ## 连接策略
 

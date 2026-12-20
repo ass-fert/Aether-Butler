@@ -1,15 +1,16 @@
 # AI Butler Relay Server (v1.1.0)
 
-Minimal WebSocket relay for the AI Butler desktop and mobile clients. This is
-the I-1 server deliverable; it does not include desktop or mobile changes.
+Minimal WebSocket relay for the AI Butler desktop and mobile clients. The server
+package is independently deployable; the v1.1.0 desktop relay client, mobile
+PWA/APK and data sync live in the root repository.
 
 The relay stores no chat, ledger, reminder, memory, or secret business data. It
 keeps token hashes on disk and a short-lived in-memory offline queue only.
 Runtime dependencies are `express` and `ws`; tests use Node's built-in test
 runner with `tsx`.
 
-The server package version is **1.1.0**. The root AI Butler application stays at
-**1.0.0** and has its own build/CI.
+The server package version is **1.1.0**. The root AI Butler application is also
+**1.1.0** and has its own build/CI.
 
 ## Quick start
 

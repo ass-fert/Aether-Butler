@@ -1,22 +1,7 @@
-# v1.0.0 — Aether Butler: The Living Room Release
+# v1.1.0 — Aether Butler: Relay & Sync Release
 
-```text
-    ▄▄▄       ▄▄▄▄▄▄▄▄▄▄▄  ▄▄▄▄▄▄▄▄▄▄▄  ▄▄▄▄▄▄▄▄▄▄▄
-   ▐░░░▌     ▐░░░░░░░░░░░▌▐░░░░░░░░░░░▌▐░░░░░░░░░░░▌
-   ▐░▌░▌     ▐░█▀▀▀▀▀▀▀█░▌▐░█▀▀▀▀▀▀▀█░▌▐░█▀▀▀▀▀▀▀▀▀
-   ▐░▌▐░▌    ▐░▌       ▐░▌▐░▌       ▐░▌▐░▌
-   ▐░▌ ▐░▌   ▐░█▄▄▄▄▄▄▄█░▌▐░█▄▄▄▄▄▄▄█░▌▐░█▄▄▄▄▄▄▄▄▄
-   ▐░▌  ▐░▌  ▐░░░░░░░░░░░▌▐░░░░░░░░░░░▌▐░░░░░░░░░░░▌
-   ▐░▌   ▐░▌ ▐░█▀▀▀▀▀▀▀█░▌▐░█▀▀▀▀▀▀▀█░▌ ▀▀▀▀▀▀▀▀▀█░▌
-   ▐░▌    ▐░▌▐░▌       ▐░▌▐░▌       ▐░▌          ▐░▌
-   ▐░▌     ▐░▌▐░▌       ▐░▌▐░▌       ▐░▌ ▄▄▄▄▄▄▄▄▄█░▌
-   ▐░▌      ▐░▌▐░▌       ▐░▌▐░▌       ▐░▌▐░░░░░░░░░░░▌
-    ▀        ▀  ▀         ▀  ▀         ▀  ▀▀▀▀▀▀▀▀▀▀▀
-                    v1.0.0  ·  2026
-```
-
-> 从「一个会说话的 Live2D 窗口」到「住在桌面上的本地 AI 管家」。
-> v1.0.0 是第一次把身体、声音、记忆、插件、手机遥控和可维护的架构同时装进一个安装包。
+> v1.1.0 是 Aether Butler 的**首个公开发布版本**。此前的 `v1.0.0` 是早期开发 tag，
+> 未对外发布 GitHub Release。
 
 ---
 
@@ -24,133 +9,137 @@
 
 | 能力 | 状态 | 一句话 |
 |---|---|---|
-| Live2D 桌面舞台 | ✅ | 动作、表情、点触、视线、口型同步，不是壁纸 |
-| 双引擎语音 | ✅ | Sherpa-ONNX 离线 STT + Web Speech 在线备份，VAD 开口即打断 |
-| 本地 RAG 记忆 | ✅ | Worker + `@xenova/transformers` + `voy-search`，聊天记录不出本机 |
-| 插件系统 | ✅ | 三个生命周期 Hook，受限 `vm` 上下文，`emit()` 事件总线 |
-| 手机遥控 | ✅ | Express + `ws` + 二维码，Token 403 防线，聊天 / 媒体 / 动作 |
-| 多角色 | ✅ | 模型、头像、人设、TTS 音色，一键切换 |
-| 系统感知 | ✅ | SMTC 媒体、BPM 律动、MediaPipe 手势、摄像头视线、休眠 |
-| v1.0 架构 | ✅ | `App.tsx` 从约 1,480 行降到约 470 行，三条业务 Hook 解耦 |
+| 中继服务器（`server/`） | ✅ | 独立 Node.js WebSocket 中继，Token CLI、Docker/Nginx/Caddy 部署说明 |
+| 电脑端中继连接 | ✅ | 设置页配置服务器、设备 Token 与自动连接；回复按来源设备单播 |
+| 手机 Web / PWA | ✅ | 独立 Vite + React 手机端，支持 LAN 与跨网中继 |
+| Android 壳（APK） | ✅ | Capacitor 原生壳：LAN 扫码、Keystore Token、原生 WebSocket、本地通知 |
+| 任务 / 记账 / 提醒数据同步 | ✅ | 手机数据页查看 PC 数据；幂等写命令、断线 outbox、变更刷新 |
 
 ---
 
-## 🧬 从 v0 到 v1.0：七个里程碑
+## 🧩 v1.1.0 新特性
 
-### v0.1 — The Shell
+### 中继服务器（`server/`）
 
-- Electron 45 + React 18 + Vite 6 + TypeScript strict，无边框透明窗口。
-- Live2D Cubism 4 渲染、拖拽热区、左右分栏、毛玻璃聊天面板。
-- 流式 LLM 对话：`{text, motion, expression, action}` 冻结 JSON 协议。
+- 独立部署的 Node.js WebSocket 中继，服务器只负责路由，不保存聊天、账本、提醒、记忆等业务内容。
+- 提供设备 Token 生成/撤销 CLI、Token 哈希存储、离线队列、限速与撤销后 4003/401 行为。
+- 包含 Docker Compose、Nginx/Caddy WSS 反向代理配置，以及代理访问日志不记录 token query 的要求；
+  详见 [server/README.md](server/README.md)。
 
-### v0.2 — The Body
+### 电脑端中继连接
 
-- 3D 渲染模式（three + `@pixiv/three-vrm`）与 Live2D 双舞台。
-- 天气 → 四类粒子（樱花 / 星尘 / 雨 / 雪），手动锁定不被静默覆盖。
-- TTS 波形驱动口型，记账 SQLite（WAL）+ Recharts 图表。
-- MQTT / SMTP 副作用，凭据只留在主进程，DPAPI `safeStorage` 加密。
+- **设置 → 系统与生态 → 外部服务 → 服务器中继**：填写服务器地址、PC 设备 Token、设备名和
+  自动连接开关；测试并连接、立即连接、断开连接。
+- 中继请求的最终 AI 回复和本地命令回执按请求设备单播；本地 PC 输入仍走原 LAN 广播。
+- 健康中心显示中继状态；Token 失效/撤销、连接失败和重连中都有可读提示。
 
-### v0.3 — The Voice
+### 手机 Web / PWA
 
-- Sherpa-ONNX 离线识别跑在 utility process；Web Speech 可切换。
-- 本地 VAD 断句 + Barge-in：开口即可打断播报。
-- `micLease` 麦克风所有权锁，两个引擎永不抢麦。
-- 语音错误分类、模型体检、一键打开模型目录。
+- 独立手机端支持 LAN 和跨网中继；LAN 页可由 PC 托管，也可将 `mobile/dist` 部署到 HTTPS
+  静态托管。
+- HTTP LAN 页不能注册 Service Worker 或安装 PWA；HTTPS 静态页可安装 PWA，跨网请使用
+  `wss://` 中继。
+- 手机端不保存 AI API Key，不调用 AI API；AI 请求始终由 PC 发起。
 
-### v0.4 — The Senses
+### Android 壳 / APK
 
-- Windows SMTC 媒体感知与播放控制。
-- 麦克风 / BPM 律动，身体跟着音乐动。
-- MediaPipe GestureRecognizer：👍 / ✋ / ✌️ 映射动作 + 2.4s 提示。
-- 摄像头视线跟随、无操作休眠、主动问候心跳。
+- 从 GitHub Releases 下载 `AI 管家-1.1.0-android-debug.apk`（debug 构建）。
+- Capacitor 原生壳支持 LAN 扫码、Android Keystore Token、原生 WebSocket、本地通知，以及
+  系统短信/时钟/日历的安全模式入口。
+- 二维码只用于 LAN 配对；中继必须手输服务器地址、手机设备 Token 和 PC 设备 ID。
+- 权限保持最小化：仅声明 `INTERNET` / `CAMERA` / `POST_NOTIFICATIONS`，不申请短信、日历
+  或精确闹钟权限。
 
-### v0.5 — The Mind
+### 任务 / 记账 / 提醒同步
 
-- 本地 RAG：对话 / 笔记向量化、top-3 记忆注入 Prompt。
-- 记忆索引落盘，启动空闲时初始化，失败降级不阻塞聊天。
-- 主动问候冷却、最近交互时间持久化、跨重启不刷屏。
-
-### v0.6 — The Ecosystem
-
-- 用户插件目录：`userData/plugins/*.js|cjs`。
-- `onUserInput` / `onAIResponse` / `onActionTriggered`，8 秒超时、单插件隔离。
-- 插件 `api.emit()` → 渲染进程事件总线；设置面板可重载 / 打开目录。
-- 多角色档案：模型、头像、System Prompt、TTS 音色独立持久化。
-- 局域网手机伴侣：二维码、6 位 Token、端口回退、HTTP/WS 退出清理。
-
-### v1.0 — The Architecture
-
-- `useChatPipeline`：消息、生成状态、流式解析、TTS、插件、RAG、记忆。
-- `useSystemIntegration`：IPC、休眠、心跳、LAN、摄像头、手势、焦点。
-- `useMediaPlayback`：媒体订阅、控制、乐观更新；在 `MediaControlBar` 内部消费，避免 1Hz 媒体轮询重渲染整个 App。
-- `App.tsx` 只保留布局、懒加载、Toast 和纯 UI 状态。
-- `package.json` 版本锁定 `1.0.0`，typecheck / build / pack 全部通过。
+- 手机端新增“遥控 / 数据”页签；任务、提醒、最近记账和 PC 本地当前月分类汇总通过中继拉取。
+- 写命令使用 `sync.write` 与 `eventId` 幂等；手机内存 outbox 在断线时排队，重连后按顺序补发。
+- PC 本地写入成功后广播 `sync.changed`；手机按 domain 做 500ms 防抖刷新，数据页不活跃时
+  只标 dirty，切回再拉。
+- 数据同步**只走中继**；LAN 数据页只显示“需切换中继”。
 
 ---
 
-## 🔐 Security Notes
+## 🔄 升级说明
 
-- `contextIsolation: true`、`nodeIntegration: false`、无 `<webview>`。
-- 所有 IPC 在 **preload 与 main 双侧**校验；外部链接走域名白名单。
-- 插件运行在 `vm` 上下文，禁用 `codeGeneration`，不注入 `require` / `process` / `fs`。
-  **`vm` 不是硬安全边界**：只安装你信任的本地脚本。
-- 手机遥控默认关闭；WebSocket 握手前比较 6 位 Token，错误直接 `403`；
-  服务器只绑定局域网，退出应用时释放 HTTP / WS / 端口。
-- 无遥测；聊天记录、记忆索引、凭据均留在本机。
-
----
-
-## 📦 Install
-
-1. 下载 `ai-butler-setup-1.0.0.exe`。
-2. 按向导安装（支持自定义目录，创建桌面 / 开始菜单快捷方式）。
-3. 首次启动填入 API Base URL / Key / 模型名。
-4. 可选：设置 → 视觉与模型 → 导入 Live2D `.zip`。
-5. 可选：设置 → 语音识别 → 按 README 放置 Sherpa-ONNX 模型。
-
-> 升级安装不会删除 `%APPDATA%\AI 管家` 下的角色、记忆、插件与设置。
+- 从 v1.0.0 升级不会迁移或丢失已有数据：
+  - SQLite **DB schema 保持 1**，不新增迁移；
+  - Zustand 持久化 **PERSIST_VERSION 保持 4**；
+  - 旧 API Key 继续按既有迁移逻辑导入主进程安全存储。
+- Windows 安装包升级安装不删除 `%APPDATA%\AI 管家` 下的角色、记忆、插件、账本、提醒与设置。
+- `server/` 是独立部署的包；升级 PC/手机端不要求重置服务器 Token。修改 Token 库后按
+  server README 重启中继或使用 live admin revoke。
+- v1.1.0 **不新增**中继扫码、自动发现、持久 offline outbox、cursor/change log、中继 AI 远程
+  调用手机原生能力等功能。
 
 ---
 
-## ✅ Verification
+## 📦 安装
+
+### Windows
+
+1. 下载 `AI 管家-1.1.0-x64.exe`。
+2. 按向导安装；安装程序支持自定义目录、桌面/开始菜单快捷方式，并保留 `%APPDATA%\AI 管家`。
+3. 首次启动直接进入主界面（没有独立的首启向导），按 [README.md](README.md) 的“首次启动与配置”
+   填写 API Base URL、API Key、模型名；可选导入 Live2D 模型、放置 Sherpa-ONNX 语音模型。
+4. 可选：在外部服务中配置 MQTT/SMTP 和**服务器中继**。
+
+### Android
+
+1. 下载 Release 资产 `AI 管家-1.1.0-android-debug.apk`。
+2. 安装后打开“AI 管家”；LAN 可在同一 Wi-Fi 下扫描 PC 的 LAN 配对二维码。
+3. 跨网中继需手输中继服务器地址、手机设备 Token 和 PC 设备 ID；Token 使用 Android Keystore
+   加密保存。
+
+### 中继服务器
+
+- 按 [server/README.md](server/README.md) 独立安装、生成 Token 并启动。
+- 公网部署使用 Nginx/Caddy 提供 `wss://`，并按文档过滤访问日志中的 token query。
+- PC 端在“设置 → 系统与生态 → 外部服务 → 服务器中继”填写服务器地址与 PC 设备 Token。
+
+---
+
+## ✅ 验证
+
+发布前执行并通过：
 
 ```text
-npm run typecheck   ✔ renderer + main/preload
-npm run build       ✔ Vite production bundles
-npm run pack        ✔ electron-builder unpacked app
+npm ci && npm run typecheck && npm test && npm run build && npm run rebuild && npm run dist
+npm --prefix server ci && npm --prefix server run typecheck && npm --prefix server test
+npm --prefix mobile ci && npm --prefix mobile run typecheck && npm --prefix mobile test && npm --prefix mobile run build
+cd mobile && npx cap sync android && cd android && ./gradlew assembleDebug
 ```
 
-回归验证：
-
-- 文本聊天 → 流式 → AI 回复 → TTS / 动作 / 插件钩子。
-- 手机 WebSocket 聊天 → 电脑端完整对话流水线 → `ai_reply` 回传手机。
-- 错误 Token → HTTP 403；端口 8080 占用 → 自动 8081；退出 → 端口释放。
-- 多角色添加 / 切换 / 删除，Prompt 与模型同步。
-- 插件加载 / 拦截 / 动作 / `emit()` 广播。
-
-### Fixed in v1.0.0
-
-- 极短输入（「行」「在吗」「嗯」）触发的空回复不再抛
-  `[aiService] AI 没有返回任何内容`。服务层现在同时兜底两种模型行为：
-  整条 SSE 为空，以及返回 `{"text":"","action":{"type":"none"}}`；
-  两者都会得到一句可播报的「收到，主人。」，TTS / 记忆 / LAN 回传链路继续执行。
-
-### Finance control center
-
-- 新增总预算 / 分类预算、KPI 预算进度、饼图渐变色盘与底部图例、趋势图预算红线、深色毛玻璃 Tooltip。
-- 新增攒钱目标：设定目标、+50/+100 快捷存入、目标达成撒花与 Happy 动作。
-- AI 新增 `create_saving_goal` / `deposit_saving` 动作；对话前注入当前预算与攒钱目标，
-  超支时触发 Surprised/Sad + 语音警告。
+- CI 四个 job：根项目 typecheck/build、relay server tests、mobile tests、Android debug APK。
+- Windows 安装包、`latest.yml` 与 Android APK 的版本/文件名核对。
+- `latest.yml`：`version: 1.1.0`，`path` 与 `files[0].url` 均为
+  `AI 管家-1.1.0-x64.exe`。
+- Android：`versionName 1.1.0`、`versionCode 2`；APK 内核对 `com.aibutler.mobile` 版本。
+- 全新用户目录安装、首次配置、聊天（本地命令 + 模拟 OpenAI 流式端点）、记账、提醒、图表、
+  中继连接和健康中心状态已验收；验收环境不是干净 Windows OS，真实 AI 模型未验证。
+- 手机模拟器/中继端到端：数据同步、离线补发与重连；二维码仅用于 LAN，配对解析由测试覆盖。
 
 ---
 
-## ⚠️ Known Limitations
+## ⚠️ 已知限制
 
-- 离线 TTS 尚未接入，仍依赖系统 `speechSynthesis` 音色。
-- Sherpa-ONNX 模型需手动下载；原生库只认纯 ASCII 路径。
-- 手机遥控是局域网 HTTP/WS，不适合公共 Wi-Fi 长期开启。
-- Windows 安装包未签名，SmartScreen 可能提示「未知发布者」。
-- Linux / macOS 尚未提供安装包。
+- **Windows**：安装包未签名，SmartScreen 可能提示未知发布者；Linux/macOS 暂无安装包。
+- **离线语音**：离线 TTS 尚未接入，仍依赖系统 `speechSynthesis` 音色；Sherpa-ONNX 模型需手动
+  放置，原生库只接受纯 ASCII 路径。
+- **中继**：`server/` 需自行部署和维护 Token；手机端中继需手输配置，不支持中继扫码；多台 PC
+  需手动填写 deviceId，没有自动发现或跨 PC 聚合。
+- **手机 LAN**：需要手机与 PC 同一 Wi-Fi 并打开 PC 的 HTTP LAN 页；HTTPS 静态页连接 LAN 的
+  `ws://` 会被 mixed content 阻止。手机端不保存 AI API Key。
+- **Android**：平台为 debug APK；不提供 FCM/前台服务，进程被杀后不会收到新消息通知；定时
+  通知使用非精确 `AlarmManager` 且重启不恢复；未申请 `SET_ALARM`，权限受限时闹钟回退为打开
+  系统时钟；不做 PC AI 远程调用手机原生能力。
+- **数据同步**：仅走中继；手机内存 outbox 最多 100 条，应用重启丢失；PC 幂等缓存为
+  24 小时/500 条，PC 重启或淘汰后任务/记账重复 eventId 可能再次写入，提醒靠确定性 ID 防重
+  和防复活；快照 payload 阈值 63 KiB（为 64 KiB 中继帧留信封余量），超限返回 `too_large`；
+  无 cursor、持久 change log、tombstone 广播或完整会话历史；月度汇总按 PC 本地时区；
+  提醒调度器内部 `notified` 不经 IPC，手机需刷新或重连后看到状态。
+- **其他**：LAN 回复仍对全部 LAN 客户端广播；手机照片/文件上传、iOS 版本、持久离线队列和
+  完整会话同步不在 v1.1.
 
 ---
 
@@ -158,6 +147,6 @@ npm run pack        ✔ electron-builder unpacked app
 
 Live2D Cubism SDK · PixiJS · three.js / three-vrm · Sherpa-ONNX · MediaPipe ·
 `@xenova/transformers` · voy-search · Electron · React · Vite · Zustand ·
-Express · ws · qrcode
+Express · ws · qrcode · Capacitor
 
 > 「主人，我已经准备好了。」

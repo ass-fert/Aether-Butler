@@ -6,8 +6,8 @@
 
 一个常驻桌面的本地优先 AI 管家：会看着你、听得懂你说话、连天气和账单都替你操心。
 
-[![v1.0.0](https://img.shields.io/badge/release-v1.0.0-7c3aed?style=for-the-badge&logo=rocket&logoColor=white)](https://github.com/ass-fert/Aether-Butler/releases/tag/v1.0.0)
-[![Release Notes](https://img.shields.io/badge/RELEASE_NOTES-v1.0.0-0ea5e9?style=for-the-badge&logo=github&logoColor=white)](Release_Notes.md)
+[![v1.1.0](https://img.shields.io/badge/release-v1.1.0-7c3aed?style=for-the-badge&logo=rocket&logoColor=white)](https://github.com/ass-fert/Aether-Butler/releases/tag/v1.1.0)
+[![Release Notes](https://img.shields.io/badge/RELEASE_NOTES-v1.1.0-0ea5e9?style=for-the-badge&logo=github&logoColor=white)](Release_Notes.md)
 [![CI](https://github.com/ass-fert/Aether-Butler/actions/workflows/ci.yml/badge.svg)](https://github.com/ass-fert/Aether-Butler/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-2ea44f.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white)]()
@@ -49,6 +49,17 @@
 > A frameless, always-on Live2D butler for Windows: streaming LLM chat, on-device speech
 > recognition, a body that reacts to weather and daylight, and hands that can flip a real
 > switch over MQTT. No browser tab, no cloud STT, no telemetry.
+
+## 🧭 v1.1 功能矩阵
+
+| 形态 / 能力 | 状态 | 说明 |
+|---|---|---|
+| Windows 桌面端 | ✅ | Live2D、语音、记账、提醒、图表、插件、天气、媒体与系统感知 |
+| 中继服务器 `server/` | ✅ | 独立 Node.js 服务；Token CLI、Docker Compose、Nginx/Caddy WSS 反代 |
+| 电脑端中继连接 | ✅ | 设置 → 系统与生态 → 外部服务 → 服务器中继；健康中心可查看连接状态 |
+| 手机 Web / PWA | ✅ | HTTPS 静态页或 PC 的 LAN 页；LAN 扫码或中继手输配置 |
+| Android 壳 / APK | ✅ | Capacitor 原生壳；扫码、Keystore Token、原生 WebSocket；APK 从 Releases 下载 |
+| 任务 / 记账 / 提醒同步 | ✅ | 仅走中继；快照拉取 + 变更刷新；手机内存 outbox；PC 内存幂等 |
 
 ## ✨ Features · 核心特性
 
@@ -122,6 +133,25 @@ src/
 `App.tsx` 从约 1,480 行降到约 470 行。对话、系统、媒体三条链路各自持有自己的
 ref / effect / cleanup，App 只读 Hook 的返回值并把它们交给组件。
 
+## 🆕 v1.1 新特性
+
+- **中继服务器（`server/`）**：自托管 Node.js WebSocket 中继，独立部署、独立构建；提供
+  Token 生成/撤销 CLI、Docker Compose 与 Nginx/Caddy WSS 反向代理说明。服务器只路由，
+  不保存聊天、账本、提醒或记忆内容；详见 [server/README.md](server/README.md)。
+- **电脑端中继连接**：设置 → 系统与生态 → 外部服务 → 服务器中继，填写服务器地址、PC 设备
+  Token、设备名和自动连接；回复按请求设备单播，Token 只由主进程保存。健康中心可查看中继
+  连接状态，`openSettings:services` 直达配置页。
+- **手机 Web / PWA**：独立 Vite + React 手机端，支持 LAN 和跨网中继；HTTPS 静态页可安装
+  PWA，PC 的 LAN 页为 HTTP，不能注册 Service Worker。
+- **Android 壳 / APK**：Capacitor 包装 `mobile/dist`，支持 LAN 扫码、Android Keystore
+  Token、原生 WebSocket 和本地通知；APK 作为 Release 资产下载。现有二维码只用于 LAN
+  配对，中继需手输服务器地址 + 手机设备 Token + PC 设备 ID。
+- **任务 / 记账 / 提醒跨端同步**：手机“遥控 / 数据”页签查看 PC 数据；写命令按 `eventId`
+  幂等，手机 outbox 断线排队、重连按序补发；PC 侧广播 `sync.changed` 触发刷新。具体限制见
+  下方“数据同步”和“v1.1 已知限制”。
+- **发布基线**：v1.1.0 是首个公开发布版本；v1.0.0 为早期开发 tag，未对外发布 GitHub
+  Release。
+
 ## 🚀 Quick Start · 快速开始
 
 **Requirements:** Windows 10/11 · Node.js **≥ 22.12** · npm 10+
@@ -161,6 +191,10 @@ npm run dist
 | `npm run rebuild` | Rebuild `better-sqlite3` against the current Electron ABI |
 | `npm run pack` / `npm run dist` | electron-builder dir / NSIS installer |
 
+`npm run dist` 结束后会自动运行 `scripts/fix-update-metadata.cjs`：electron-builder 对 GitHub
+provider 会把非 ASCII 安装包名替换成安全别名，脚本把 `latest.yml` 的 `path` 和
+`files[0].url` 对齐到实际的 `AI 管家-1.1.0-x64.exe`，避免自动更新下载 404。
+
 <details>
 <summary>🇨🇳 中文说明</summary>
 
@@ -170,6 +204,22 @@ npm run dist
 4. 要验证打包配置（尤其是 asar 解包的原生库）跑 `npm run pack`，产物在 `release/win-unpacked/`。
 
 </details>
+
+### 首次启动与配置（v1.1.0 无独立向导）
+
+安装 `AI 管家-1.1.0-x64.exe` 后首次启动会直接进入主界面；没有单独的“首启向导”，按以下步骤在设置页完成配置：
+
+1. **AI 引擎**：设置 → AI 引擎，填写 API Base URL、API Key 和模型名。Key 只保存在主进程
+   `safeStorage` 加密存储中；旧版本 localStorage Key 会按既有迁移逻辑导入。
+2. **可选能力**：按需导入 Live2D 模型、放置 Sherpa-ONNX 语音模型并选择角色/音色。
+3. **局域网手机**：设置 → 局域网遥控，开启服务器并让手机与 PC 处于同一 Wi-Fi、打开 PC
+   提供的 HTTP LAN 页面；扫码会填入 LAN 地址与 6 位 Token。HTTP LAN 页不能安装 PWA。
+4. **跨网中继**：先按 [server/README.md](server/README.md) 独立部署 `server/`，再在
+   设置 → 系统与生态 → 外部服务 → 服务器中继填写服务器地址、PC 设备 Token、设备名并测试
+   连接；健康中心可查看中继状态。
+5. **手机端**：PWA 使用 HTTPS 静态部署（或 PC 的 HTTP LAN 页）；Android 下载 Releases 中的
+   `AI 管家-1.1.0-android-debug.apk`。中继需要手输服务器地址、手机设备 Token 和 PC 设备
+   ID；二维码只用于 LAN 配对。
 
 ## 🧠 Model & Offline Voice Configuration · 模型与离线语音配置
 
@@ -375,7 +425,7 @@ controller/timeouts, or diagnostic-package redaction rules.
   primitive/a11y tests, finance aggregation tests, task-card/TodayPanel tests, DB action
   validation/idempotency tests, reduced-motion tests and a QuickInput modal regression
   test. `npm run typecheck`, `npm test` and `npm run build` pass.
-- **Known limits**: no dark theme (v1.1), no full calendar/event editor, no repeat-rule
+- **Known limits**: no dark theme (not in v1.1), no full calendar/event editor, no repeat-rule
   editor, no global Toast for task/finance errors (errors stay inline), task lists are
   capped at 200 per fetch with client-side pagination, recent expenses are capped at 50,
   and the app’s minimum 960 px window means the `<900 px` single-column breakpoint is
@@ -384,10 +434,14 @@ controller/timeouts, or diagnostic-package redaction rules.
 ## 🛰️ 中继服务器（server/）
 
 `server/` 是独立的 Node.js WebSocket 中继服务，当前版本 **1.1.0**；根桌面项目版本
-**1.0.0**。两者独立安装、独立构建、独立发布。协议、Token CLI、反向代理与部署说明见
+**1.1.0**。两者独立安装、独立构建、独立发布。协议、Token 生成/撤销 CLI、Docker Compose、
+Nginx/Caddy WSS 反向代理示例以及代理访问日志不记录 token query 的要求见
 [server/README.md](server/README.md)。PC 端“服务器中继”配置只保存服务器地址、设备名、
 自动连接开关与 server CLI 生成的 **PC 设备 Token**；Token 由主进程安全存储，渲染层只读
 `已配置/未配置`。
+
+PC 配置入口是 **设置 → 系统与生态 → 外部服务 → 服务器中继**。手机端中继配置需要**手输**
+服务器地址 + 手机设备 Token + PC 设备 ID；当前二维码只用于 LAN 配对，不提供中继扫码。
 
 ### 外部服务
 
@@ -407,13 +461,13 @@ autoConnect 关闭时保存 Token 后会提示“已保存，可点击测试并�
 
 - **LAN 源回复仍是广播**：Batch B 的 LAN 协议没有每客户端设备 ID/请求 ID，PC 无法在
   不改 LAN 协议的前提下精确回发；LAN 来源继续走现有 `broadcastLan`，回复对所有 LAN
-  客户端可见。手机应选择一条通道（LAN 或中继）；PC 不做跨通道身份合并与去重。如需
-  LAN 精确回发，需要扩展 Batch B 协议，留待 v1.1。
+  客户端可见。手机应选择一条通道（LAN 或中继）；PC 不做跨通道身份合并与去重。LAN 精确
+  回发未纳入 v1.1，需扩展 Batch B 协议，留待后续。
 - **中继源严格单播**：中继请求的最终 AI 回复与本地命令回执按 `deviceId + 入站 eventId`
   单播回发起手机；本地 PC 输入的 AI 回复仍走现有 LAN 广播，不镜像到中继。
 - I-2 不实现持久离线 outbox 与事件去重：未 `registered` 时回传直接失败，连接内待响应
   请求在断开/退出时清空；I-4 只增加手机 **内存** outbox 与 PC **内存** 幂等，持久 outbox
-  和数据库级 change log 仍留 v1.1。
+  和数据库级 change log 未纳入 v1.1，仍留后续。
 - `finance.*` / `reminder.*` 中继信封在 I-2 只做无 UI 的 passthrough；I-4 的同步写入使用
   新增的 `sync` capability 与 `sync.*` 消息，不改变这些旧 passthrough 行为。
 - Token 被服务器撤销（WebSocket close 4003）后进入错误态并提示在 server CLI 重新生成，
@@ -432,6 +486,19 @@ npm --prefix server run build
 
 CI 中的 `server-tests` job 会在 Linux runner 上执行上述命令；根项目的 `typecheck-and-build`
 job 保持不变。
+
+## 📱 手机端（PWA 与 Android APK）
+
+v1.1.0 的手机端有两种形态，业务代码共用 `mobile/`：
+
+- **PWA / Web**：`mobile/dist` 可部署到任意 HTTPS 静态托管；PC 的 LAN 页是 HTTP，不能注册
+  Service Worker 或安装 PWA。局域网需手机与 PC 处于同一 Wi-Fi、打开 PC 提供的 HTTP LAN 页；
+  HTTPS 静态页跨网请使用 `wss://` 中继。
+- **Android APK**：从 GitHub Releases 下载 `AI 管家-1.1.0-android-debug.apk`。APK 使用
+  Capacitor 原生壳，扫码只用于 LAN 配对；中继需手输服务器地址、手机设备 Token 和 PC 设备
+  ID。Token 使用 Android Keystore 加密。
+- **不保存 AI API Key**：手机端不读取 PC 主进程 Key，也不调用 AI API；AI 请求始终由 PC 发起。
+- 详细 LAN/中继配置、权限与通知限制见 [mobile/README.md](mobile/README.md)。
 
 ## 📱 Batch I-3: 独立手机端 Web/PWA
 
@@ -454,7 +521,7 @@ job 保持不变。
 
 手机端中继配置需要：中继地址、手机设备 Token、**PC 设备 ID**。PC 设置 → 外部服务 →
 服务器中继在注册成功后会显示完整设备 ID 和复制按钮；缺少 PC 设备 ID 时允许注册连接，
-但手机端发送按钮禁用。多台 PC 需手动指定 deviceId，自动发现留待 v1.1；不使用 broadcast 兜底。
+但手机端发送按钮禁用。多台 PC 需手动指定 deviceId，自动发现未纳入 v1.1；不使用 broadcast 兜底。
 
 ### 已知行为与边界
 
@@ -481,7 +548,7 @@ Android 壳位于 `mobile/android`，使用 Capacitor 9.2.0 包装 `mobile/dist`
 ### 范围与原生能力
 
 - **只做手机本地 Native Bridge**：本地通知、扫码、系统短信 / 时钟 / 日历；**Batch J 不做
-  PC AI 远程调用**。远程调用留待 v1.1，且必须带 PC 确认机制。
+  PC AI 远程调用**。远程调用未纳入 v1.1，留待后续，且必须带 PC 确认机制。
 - **安全模式**：短信 / 日历打开对应系统应用并预填内容，由用户在系统界面确认；闹钟优先尝试
   预填系统闹钟，但因不申请 `com.android.alarm.permission.SET_ALARM`，权限受限时回退为打开
   系统时钟的闹钟列表，由用户手动设置。原生结果区分 `completed` 与 `opened_system_ui`。
@@ -526,7 +593,7 @@ cd mobile/android
 手机端测试覆盖 NativeBridge 契约、权限状态机、Token 安全存储 mock、扫码解析、错误码映射、
 unsupported 降级、原生 WebSocket 适配器、原生面板与扫码配对 UI。
 
-## 🔄 Batch I-4: 任务 / 记账 / 提醒跨端同步
+## 🔄 数据同步（v1.1 / Batch I-4）
 
 手机端新增“遥控 / 数据”页签；数据页只在**中继**连接下拉取和写入，当前通道是 LAN 时只显示
 “需切换中继”。基础消息类型见 [shared/sync.ts](shared/sync.ts)，详细字段见
@@ -565,6 +632,25 @@ unsupported 降级、原生 WebSocket 适配器、原生面板与扫码配对 UI
   能力、持久 offline outbox。`server/`、DB schema、PERSIST_VERSION、I-2 服务器路由、
   Batch A–J 核心逻辑、AI 动作/JSON 与诊断脱敏均未修改。
 
+## ⚠️ v1.1 已知限制
+
+- **发布形态**：Windows 安装包未签名，SmartScreen 可能提示未知发布者；Linux/macOS 暂无安装包。
+- **中继部署**：`server/` 需自行部署并维护 Token；公网部署应使用 `wss://` 反代/防火墙，并
+  按 server README 配置代理日志脱敏（不要在访问日志记录 token query）。手机中继为手输配置，
+  不支持中继扫码；多台 PC 需手动填写 deviceId，暂无自动发现或跨 PC 聚合。
+- **手机 LAN**：LAN 依赖同一 Wi-Fi 和 PC 提供的 HTTP 页面；HTTPS 静态页连接 LAN 的 `ws://`
+  会被 mixed content 阻止。手机不保存 AI API Key；聊天/动作依赖电脑端的 AI 配置。
+- **Android**：APK 是 debug 构建；不做 PC AI 远程调用手机原生能力。仅本地通知，不接 FCM/
+  前台服务，进程被杀后没有新消息通知；定时通知使用非精确 AlarmManager，不恢复重启后的
+  提醒。未申请 `SET_ALARM`，权限受限时闹钟回退为打开系统时钟。
+- **数据同步**：仅走中继；手机内存 outbox 最多 100 条，应用重启丢失；PC 内存幂等为
+  24 小时/500 条，PC 重启或淘汰后任务/记账重复 eventId 可能再次写入（提醒靠确定性 ID 防重
+  和防复活）。快照 payload 阈值 63 KiB（为 64 KiB 帧留信封余量），超过返回 `too_large`；
+  无 cursor、持久 change log、tombstone 广播或完整会话历史。提醒调度器内部 `notified`
+  不经 IPC，手机需刷新或重连后看到状态。
+- **其他**：离线 TTS 尚未接入；Sherpa-ONNX 需手动放置模型且原生库只接受 ASCII 路径；
+  LAN 回复仍对全部 LAN 客户端广播；移动端照片/文件上传、iOS 版本和持久离线队列不在 v1.1。
+
 ## 🗺️ Roadmap
 
 - [ ] **CI hardening** — the basic `typecheck + build` job is in place (`.github/workflows/ci.yml`); next: cache the Electron download, add an `npm run pack` smoke test, and publish the unpacked app as an artifact.
@@ -580,13 +666,16 @@ unsupported 降级、原生 WebSocket 适配器、原生面板与扫码配对 UI
 - [ ] **Plugin marketplace** — a signed catalog with versions, permissions, and one-click install.
 - [ ] **Phone → PC attachments** — send photos / files from the LAN companion into the chat.
 
-## 📦 v1.0.0 Release
+## 📦 v1.1.0 Release
 
 - **Release notes:** [Release_Notes.md](Release_Notes.md)
-- **Installer (local build):** `release/ai-butler-setup-1.0.0.exe`
-- **Full changelog from v0:** Live2D → dual-engine voice → local RAG → plugin system →
-  multi-character → LAN phone companion → Hooks refactor.
-- **Release gate:** `npm run typecheck && npm run build && npm run pack`
+- **GitHub Release:** [v1.1.0](https://github.com/ass-fert/Aether-Butler/releases/tag/v1.1.0)
+- **Windows installer:** `AI 管家-1.1.0-x64.exe`
+- **Android debug APK:** `AI 管家-1.1.0-android-debug.apk`
+- **Relay server:** 独立部署，说明见 [server/README.md](server/README.md)
+- **发布基线**：v1.1.0 是首个公开发布版本；v1.0.0 是早期开发 tag，未对外发布 GitHub Release。
+- **Release gate:** `npm ci && npm run typecheck && npm test && npm run build && npm run rebuild && npm run dist`；
+  server / mobile / Android 分别见各自验证命令。
 
 ## 🤝 Contributing
 
