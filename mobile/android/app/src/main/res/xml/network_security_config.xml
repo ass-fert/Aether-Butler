@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+      LAN mode intentionally uses ws:// to a private address. The native
+      ButlerWebSocket plugin therefore needs cleartext for LAN sockets; relay
+      can still use wss://. See mobile/README.md for the trusted-LAN boundary.
+    -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
