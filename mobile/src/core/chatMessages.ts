@@ -1,5 +1,5 @@
 import type {
-  RoutedIncomingMessage,
+  ChatIncomingMessage,
   TransportKind,
 } from '../transport/types'
 import { createId } from './ids'
@@ -58,7 +58,7 @@ export function findReplyTarget(
 }
 
 function toChatItem(
-  message: RoutedIncomingMessage,
+  message: ChatIncomingMessage & { channel: TransportKind },
   replyTargetId?: string,
 ): ChatItem {
   const base = {
@@ -87,7 +87,7 @@ function toChatItem(
 
 export function appendIncomingMessage(
   items: readonly ChatItem[],
-  message: RoutedIncomingMessage,
+  message: ChatIncomingMessage & { channel: TransportKind },
 ): ChatItem[] {
   const target = findReplyTarget(items, message.channel, message.replyTo)
   return [...items, toChatItem(message, target?.id)]

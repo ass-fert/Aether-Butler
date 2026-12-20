@@ -5,9 +5,11 @@ import ConnectionPanel from './components/ConnectionPanel'
 import ControlPanel from './components/ControlPanel'
 import NativePanel from './components/NativePanel'
 import StatusBanner from './components/StatusBanner'
+import SyncDataPanel from './components/SyncDataPanel'
 import { appendIncomingMessage, appendUserMessage } from './core/chatMessages'
 import type { ChatItem } from './core/chatMessages'
 import { createId } from './core/ids'
+import { SyncClient } from './core/syncClient'
 import { hasLanConfig, hasRelayConfig } from './core/config'
 import { parseLanPairingQr } from './core/pairing'
 import {
@@ -31,6 +33,7 @@ import type {
   MobileMediaAction,
   TransportStatus,
 } from './transport/types'
+import { isChatIncomingMessage } from './transport/types'
 
 function errorMessage(error: unknown): string {
   return error instanceof Error && error.message.length > 0
@@ -59,10 +62,12 @@ export default function App({ runtime: runtimeProp }: AppProps = {}): ReactEleme
       }),
     [runtime],
   )
+  const syncClient = useMemo(() => new SyncClient(manager), [manager])
 
   const [settings, setSettings] = useState<StoredMobileSettings>(
     defaultMobileSettings,
   )
+  const [view, setView] = useState<'remote' | 'data'>('remote')
   const [lanToken, setLanToken] = useState('')
   const [relayDeviceToken, setRelayDeviceToken] = useState('')
   const [status, setStatus] = useState<TransportStatus>(() =>
@@ -85,6 +90,9 @@ export default function App({ runtime: runtimeProp }: AppProps = {}): ReactEleme
       setStatus(next)
     })
     const unsubscribeMessage = manager.onMessage((message) => {
+      if (!isChatIncomingMessage(message)) {
+        return
+      }
       setMessages((previous) => appendIncomingMessage(previous, message))
       if (
         runtime.nativeShell &&
@@ -117,6 +125,7 @@ export default function App({ runtime: runtimeProp }: AppProps = {}): ReactEleme
           .catch(() => undefined)
       }
     })
+    syncClient.start()
 
     let stored = loadStoredSettings(runtime.storage)
     let storedLanToken = runtime.tokenStore.get('lan') ?? ''
@@ -177,9 +186,14 @@ export default function App({ runtime: runtimeProp }: AppProps = {}): ReactEleme
     return () => {
       unsubscribeStatus()
       unsubscribeMessage()
+      syncClient.dispose()
       manager.dispose()
     }
-  }, [manager, runtime])
+  }, [manager, runtime, syncClient])
+
+  useEffect(() => {
+    syncClient.setDataPageActive(view === 'data')
+  }, [syncClient, view])
 
   useEffect(() => {
     if (status.nextRetryAt === undefined) {
@@ -493,27 +507,61 @@ export default function App({ runtime: runtimeProp }: AppProps = {}): ReactEleme
           void handleScanQr()
         }}
       />
-      {runtime.nativeShell ? <NativePanel bridge={runtime.bridge} /> : null}
-      <ChatPanel
-        items={messages}
-        input={input}
-        sending={sending}
-        canSend={canSend}
-        onInputChange={setInput}
-        onSend={() => {
-          void handleSend()
-        }}
-      />
-      <ControlPanel
-        canSend={canSend}
-        busy={controlBusy}
-        onMedia={(action) => {
-          void handleMedia(action)
-        }}
-        onMotion={(action) => {
-          void handleMotion(action)
-        }}
-      />
+      <div className="view-tabs" role="tablist" aria-label="手机端视图">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'remote'}
+          className={view === 'remote' ? 'view-tab view-tab-active' : 'view-tab'}
+          onClick={() => {
+            setView('remote')
+          }}
+        >
+          遥控
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={view === 'data'}
+          className={view === 'data' ? 'view-tab view-tab-active' : 'view-tab'}
+          onClick={() => {
+            setView('data')
+          }}
+        >
+          数据
+        </button>
+      </div>
+      {view === 'data' ? (
+        <SyncDataPanel
+          client={syncClient}
+          relayConfigured={relayConfigured}
+          status={status}
+        />
+      ) : (
+        <>
+          {runtime.nativeShell ? <NativePanel bridge={runtime.bridge} /> : null}
+          <ChatPanel
+            items={messages}
+            input={input}
+            sending={sending}
+            canSend={canSend}
+            onInputChange={setInput}
+            onSend={() => {
+              void handleSend()
+            }}
+          />
+          <ControlPanel
+            canSend={canSend}
+            busy={controlBusy}
+            onMedia={(action) => {
+              void handleMedia(action)
+            }}
+            onMotion={(action) => {
+              void handleMotion(action)
+            }}
+          />
+        </>
+      )}
       <p className="footer-note">
         手机端不保存 AI API Key；LAN 页在 HTTP 下不能安装 PWA，HTTPS 静态页请使用 wss
         中继。多台 PC 请手动填写对应设备 ID。
